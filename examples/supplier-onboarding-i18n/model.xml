@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<root name="supplier-onboarding-service" org="teaql" data_service="sqlite">
+<root name="supplier-onboarding-service" org="teaql" data_service="sqlite" i18n_catalog="vocabulary.json"
+      teaql_java_version="6.3.0" teaql_rs_version="8.1.0"
+      teaql_ts_version="0.6.0" teaql_go_version="v0.6.0" teaql_python_version="0.6.0"
+      teaql_dotnet_version="0.6.0" teaql_swift_version="0.6.0">
   <warehouse _name="Warehouse" _zh_CN="仓库" name="Central Warehouse"/>
   <supplier _name="Supplier" _zh_CN="供应商" warehouse="warehouse()"
             name="Supplier Name|[1,80]"

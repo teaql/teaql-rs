@@ -20,7 +20,7 @@ pub struct Warehouse {
 #[teaql(id)]
     id: u64,
 
-// @source model.xml:3
+// @source model.xml:6
 #[teaql(max_length = 100)]
     name: String,
 #[teaql(version)]
