@@ -250,6 +250,7 @@ pub(crate) trait DynGraphSaver: Send + Sync {
         context: &'a UserContext,
         node: GraphNode,
         root: crate::EntityRuntimeState,
+        context_undo: Option<context_undo::ContextUndo>,
     ) -> Pin<Box<dyn Future<Output = Result<GraphNode, RuntimeError>> + Send + 'a>>;
 }
 
@@ -343,6 +344,7 @@ where
         context: &'a UserContext,
         mut node: GraphNode,
         root: crate::EntityRuntimeState,
+        context_undo: Option<context_undo::ContextUndo>,
     ) -> Pin<Box<dyn Future<Output = Result<GraphNode, RuntimeError>> + Send + 'a>> {
         Box::pin(async move {
             root.require_known_transaction_outcome()?;
@@ -486,6 +488,11 @@ where
             }
             root.clear_committed();
             outcome.confirm();
+            // A failure delivering committed audit facts must never restore
+            // automatic fields that the same transaction already persisted.
+            if let Some(mut undo) = context_undo {
+                undo.accept();
+            }
             crate::commit_audit::deliver(context, audit_events)?;
             Ok(node)
         })
@@ -1127,7 +1134,7 @@ mod transactional_ledger_readback_tests {
         context.insert_resource(Ambient(state.clone()));
 
         let saved = GraphSaverFor::<Ambient>::new()
-            .save_ledger_dyn(&context, node, root)
+            .save_ledger_dyn(&context, node, root, None)
             .await
             .unwrap();
         assert_eq!(saved.values.get("version"), Some(&Value::I64(2)));
@@ -1182,7 +1189,7 @@ mod transactional_ledger_readback_tests {
             .value("name", Value::Text("before".to_owned()));
 
         let error = GraphSaverFor::<Ambient>::new()
-            .save_ledger_dyn(&context, node, root.clone())
+            .save_ledger_dyn(&context, node, root.clone(), None)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("could not be read back"));
@@ -1232,7 +1239,7 @@ mod transactional_ledger_readback_tests {
             .value("name", Value::Text("before".to_owned()));
 
         let saved = GraphSaverFor::<Ambient>::new()
-            .save_ledger_dyn(&context, node, root)
+            .save_ledger_dyn(&context, node, root, None)
             .await
             .unwrap();
         assert_eq!(saved.values.get("version"), Some(&Value::I64(-2)));
@@ -1288,7 +1295,7 @@ mod transactional_ledger_readback_tests {
                 .value("version", 1_i64)
                 .value("name", "before");
             let error = GraphSaverFor::<Ambient>::new()
-                .save_ledger_dyn(&context, node.clone(), root.clone())
+                .save_ledger_dyn(&context, node.clone(), root.clone(), None)
                 .await
                 .unwrap_err();
             assert!(error.to_string().contains("TRANSACTION_OUTCOME_UNKNOWN"));
@@ -1329,7 +1336,7 @@ mod transactional_ledger_readback_tests {
             );
             let calls_before_retry = state.lock().unwrap().calls.len();
             let retry_error = GraphSaverFor::<Ambient>::new()
-                .save_ledger_dyn(&context, node, root.clone())
+                .save_ledger_dyn(&context, node, root.clone(), None)
                 .await
                 .unwrap_err();
             assert!(
@@ -1377,7 +1384,7 @@ mod transactional_ledger_readback_tests {
             .value("version", 1_i64)
             .value("name", "before");
         let error = GraphSaverFor::<Ambient>::new()
-            .save_ledger_dyn(&context, node.clone(), root.clone())
+            .save_ledger_dyn(&context, node.clone(), root.clone(), None)
             .await
             .unwrap_err();
         assert!(matches!(error, RuntimeError::TransactionOutcomeUnknown));
@@ -1393,7 +1400,7 @@ mod transactional_ledger_readback_tests {
         assert_eq!(persisted_name, "updated");
         let calls_before_retry = state.lock().unwrap().calls.len();
         let retry_error = GraphSaverFor::<Ambient>::new()
-            .save_ledger_dyn(&context, node, root)
+            .save_ledger_dyn(&context, node, root, None)
             .await
             .unwrap_err();
         assert!(matches!(
@@ -1448,7 +1455,12 @@ mod transactional_ledger_readback_tests {
             .value("name", "before");
         let cancelled = tokio::time::timeout(
             std::time::Duration::from_millis(10),
-            GraphSaverFor::<Ambient>::new().save_ledger_dyn(&context, node.clone(), root.clone()),
+            GraphSaverFor::<Ambient>::new().save_ledger_dyn(
+                &context,
+                node.clone(),
+                root.clone(),
+                None,
+            ),
         )
         .await;
         assert!(
@@ -1474,7 +1486,7 @@ mod transactional_ledger_readback_tests {
             Err(RuntimeError::TransactionOutcomeUnknownReloadRequired)
         ));
         let retry_error = GraphSaverFor::<Ambient>::new()
-            .save_ledger_dyn(&context, node, root)
+            .save_ledger_dyn(&context, node, root, None)
             .await
             .unwrap_err();
         assert!(matches!(
@@ -1726,7 +1738,7 @@ mod transactional_ledger_readback_tests {
             .value("version", 1_i64)
             .value("name", "before");
         let error = GraphSaverFor::<Ambient>::new()
-            .save_ledger_dyn(&context, node, root.clone())
+            .save_ledger_dyn(&context, node, root.clone(), None)
             .await
             .unwrap_err();
         assert!(matches!(
@@ -1762,7 +1774,7 @@ mod transactional_ledger_readback_tests {
             .value("name", Value::Text("cancelled".to_owned()));
 
         let error = GraphSaverFor::<Ambient>::new()
-            .save_ledger_dyn(&context, node, root)
+            .save_ledger_dyn(&context, node, root, None)
             .await
             .expect_err("cancelled root has no persisted row to return");
         assert!(error.to_string().contains("cancelled new root"));
@@ -1809,7 +1821,9 @@ mod transactional_ledger_readback_tests {
             root.mark_as_delete(key.clone());
             let saver = GraphSaverFor::<Ambient>::new();
             let result = if ledger {
-                saver.save_ledger_dyn(&context, node, root.clone()).await
+                saver
+                    .save_ledger_dyn(&context, node, root.clone(), None)
+                    .await
             } else {
                 saver.save_graph_dyn(&context, node).await
             };
@@ -1884,7 +1898,9 @@ mod transactional_ledger_readback_tests {
             root.set(key.clone(), "name", Value::from("changed"));
             let saver = GraphSaverFor::<Ambient>::new();
             let error = if ledger {
-                saver.save_ledger_dyn(&context, node, root.clone()).await
+                saver
+                    .save_ledger_dyn(&context, node, root.clone(), None)
+                    .await
             } else {
                 saver.save_graph_dyn(&context, node).await
             }
@@ -1960,7 +1976,7 @@ mod transactional_ledger_readback_tests {
             .value("name", Value::Text("before".to_owned()));
 
         let error = GraphSaverFor::<Ambient>::new()
-            .save_ledger_dyn(&context, node, root)
+            .save_ledger_dyn(&context, node, root, None)
             .await
             .expect_err("the customer policy must reject the mutation");
 
@@ -3505,8 +3521,9 @@ async fn save_ledger_entity_body<T: Entity + Send + 'static>(
         if has_ledger_changes {
             let descriptor = context.require_entity(&node.entity)?;
             let preserve_relations = can_preserve_loaded_relations(&root, &root_key, descriptor);
-            let saved = saver.save_ledger_dyn(context, node, root.clone()).await?;
-            context_undo.accept();
+            let saved = saver
+                .save_ledger_dyn(context, node, root.clone(), Some(context_undo))
+                .await?;
             return decode_saved_ledger_entity::<T>(
                 saved,
                 &root,
@@ -3648,7 +3665,7 @@ mod tests {
                         .await
                         .unwrap_err(),
                     saver
-                        .save_ledger_dyn(&context, node, crate::EntityRuntimeState::default())
+                        .save_ledger_dyn(&context, node, crate::EntityRuntimeState::default(), None)
                         .await
                         .unwrap_err(),
                 ] {

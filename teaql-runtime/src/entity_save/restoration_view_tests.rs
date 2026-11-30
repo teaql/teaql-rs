@@ -57,6 +57,7 @@ impl DynGraphSaver for NoWrite {
         _: &'a UserContext,
         _: GraphNode,
         _: EntityRuntimeState,
+        _: Option<context_undo::ContextUndo>,
     ) -> Pin<Box<dyn Future<Output = Result<GraphNode, RuntimeError>> + Send + 'a>> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Err(RuntimeError::Graph("unexpected ledger write".into())) })

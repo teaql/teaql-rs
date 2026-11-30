@@ -2,7 +2,7 @@
 //! entity types with the same numeric ID, and dynamic mutations are untouched.
 use super::*;
 
-pub(super) struct ContextUndo {
+pub(crate) struct ContextUndo {
     root: crate::EntityRuntimeState,
     fields: Vec<(crate::EntityKey, String, Option<Value>)>,
     armed: bool,

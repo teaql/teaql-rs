@@ -388,6 +388,117 @@ fn database_id_floor(transport: &SqliteMutationExecutor, entity: &str) -> i64 {
         .unwrap()
 }
 
+#[test]
+fn inherited_model_names_share_the_sqlite_id_space_and_bootstrap_floor() {
+    let root = AllocationRoot::entity_descriptor();
+    let child = AllocationChild::entity_descriptor().inherits(root.clone());
+    let grandchild = EntityDescriptor::new("SpecialAllocationChild").inherits(child.clone());
+    let mut context = UserContext::new().with_metadata(
+        InMemoryMetadataStore::new()
+            .with_entity(root)
+            .with_entity(child)
+            .with_entity(grandchild)
+            .with_entity(EntityDescriptor::new("OtherFamily")),
+    );
+    let transport =
+        SqliteMutationExecutor::from_connection(rusqlite::Connection::open_in_memory().unwrap());
+    context.set_internal_id_generator(SqliteIdSpaceGenerator::from_executor(transport.clone()));
+
+    assert_eq!(context.next_id("allocation_root").unwrap(), 1);
+    assert_eq!(context.next_id("allocation_child").unwrap(), 2);
+    assert_eq!(context.next_id("SpecialAllocationChild").unwrap(), 3);
+    assert_eq!(context.next_id("other_family").unwrap(), 1);
+
+    let mut fixed = new_child(1, "fixed child bootstrap");
+    context
+        .initialize_generated_bootstrap_entity(&mut fixed, "allocation_child", 40)
+        .unwrap();
+    assert_eq!(context.next_id("special_allocation_child").unwrap(), 41);
+    assert_eq!(context.next_id("AllocationRoot").unwrap(), 42);
+    assert_eq!(database_id_floor(&transport, "AllocationRoot"), 42);
+    assert_eq!(database_id_floor(&transport, "OtherFamily"), 1);
+    assert_eq!(persisted_rows(&transport, "teaql_id_space"), 2);
+}
+
+#[test]
+fn committed_audit_failure_does_not_restore_prepared_child_fields() {
+    use teaql_runtime::{
+        CheckResults, Checker, EntityValues, InMemoryCheckerRegistry, ObjectLocation,
+    };
+
+    struct ChildContextFields;
+    impl Checker for ChildContextFields {
+        fn entity(&self) -> &str {
+            "AllocationChild"
+        }
+        fn managed_context_fields(&self) -> &'static [&'static str] {
+            &["name"]
+        }
+        fn check_and_fix(
+            &self,
+            _: &UserContext,
+            _: &mut EntityValues,
+            _: &ObjectLocation,
+            _: &mut CheckResults,
+        ) {
+        }
+    }
+
+    struct FailingAudit(Capture);
+    impl SafeAuditEventSink for FailingAudit {
+        fn on_safe_event(
+            &self,
+            _: &UserContext,
+            event: &SafeAuditEvent,
+        ) -> Result<(), RuntimeError> {
+            self.0.audits.lock().unwrap().push(event.clone());
+            Err(RuntimeError::Event("fixture audit sink unavailable".into()))
+        }
+    }
+
+    futures_executor::block_on(async {
+        let (mut context, capture, transport) = setup_with_transport().await;
+        let root =
+            save_audited_ledger_entity(new_root(42, "before").audit_as("seed root"), &context)
+                .await
+                .unwrap();
+        clear_observations(&context, &capture);
+        context
+            .set_checker_registry(InMemoryCheckerRegistry::new().with_checker(ChildContextFields));
+        context.set_custom_event_sink(FailingAudit(capture.clone()));
+
+        let child = new_child(42, "already prepared Context value");
+        let ledger = root.entity_runtime_state().unwrap();
+        ledger.set(EntityKey::new("AllocationRoot", 42_u64), "name", "after");
+        root.include_pending_mutations_from(&child).unwrap();
+
+        let error = save_audited_ledger_entity(root.audit_as("save the prepared graph"), &context)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            RuntimeError::AuditAfterCommit { failures: 2 }
+        ));
+        assert_eq!(capture.audits.lock().unwrap().len(), 2);
+        let connection = transport.connection();
+        let connection = connection.lock().unwrap();
+        assert!(connection.is_autocommit());
+        let (root_version, child_name, child_version): (i64, String, i64) = connection
+            .query_row(
+                "SELECT r.version, c.name, c.version FROM allocation_root_data r \
+                 JOIN allocation_child_data c ON c.root_id = r.id WHERE r.id = 42",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (root_version, child_name.as_str(), child_version),
+            (2, "already prepared Context value", 1)
+        );
+        assert!(ledger.current_change_set().is_empty());
+    });
+}
+
 fn persisted_rows(transport: &SqliteMutationExecutor, table: &str) -> i64 {
     // Only fixture-owned table names reach this diagnostic; not a public API.
     transport

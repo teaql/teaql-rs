@@ -875,10 +875,7 @@ impl UserContext {
         let generator = self.internal_id_generator.as_ref().ok_or_else(|| {
             RuntimeError::IdGeneration("missing internal ID generator".to_owned())
         })?;
-        let id_space = self
-            .entity(entity_name)
-            .map(|descriptor| descriptor.inheritance_root().name.as_str())
-            .unwrap_or(entity_name);
+        let id_space = self.id_space_entity(entity_name);
         generator.ensure_floor(id_space, fixed_id)?;
         entity.mark_as_new();
         Ok(())
@@ -947,21 +944,41 @@ impl UserContext {
         self.set_language_code(code)
     }
 
-    pub fn generate_id(&self, entity: &str) -> Result<Option<u64>, RuntimeError> {
-        let entity = self
-            .entity(entity)
+    fn id_space_entity<'a>(&'a self, entity: &'a str) -> &'a str {
+        self.entity(entity)
+            .or_else(|| {
+                // Generated constructors can pass their model name (e.g.
+                // research_academy), while metadata is keyed by the Rust type.
+                let type_name: String = entity
+                    .split('_')
+                    .flat_map(|word| {
+                        let mut chars = word.chars();
+                        chars
+                            .next()
+                            .map(|first| first.to_ascii_uppercase())
+                            .into_iter()
+                            .chain(chars)
+                    })
+                    .collect();
+                self.entity(&type_name).filter(|descriptor| {
+                    crate::canonical_id_space_entity(&descriptor.name) == entity
+                })
+            })
             .map(|descriptor| descriptor.inheritance_root().name.as_str())
-            .unwrap_or(entity);
+            .unwrap_or(entity)
+    }
+
+    pub fn generate_id(&self, entity: &str) -> Result<Option<u64>, RuntimeError> {
         self.internal_id_generator
             .as_ref()
-            .map(|generator| generator.generate_id(entity))
+            .map(|generator| generator.generate_id(self.id_space_entity(entity)))
             .transpose()
     }
 
     pub fn next_id(&self, entity: &str) -> Result<u64, RuntimeError> {
         let id = match self.generate_id(entity)? {
             Some(id) => id,
-            None => local_id_generator().generate_id(entity)?,
+            None => local_id_generator().generate_id(self.id_space_entity(entity))?,
         };
         if id == 0 {
             return Err(RuntimeError::IdGeneration(format!(
