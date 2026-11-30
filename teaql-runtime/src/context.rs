@@ -1,4 +1,5 @@
 use std::any::{Any, TypeId};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 
@@ -876,7 +877,7 @@ impl UserContext {
             RuntimeError::IdGeneration("missing internal ID generator".to_owned())
         })?;
         let id_space = self.id_space_entity(entity_name);
-        generator.ensure_floor(id_space, fixed_id)?;
+        generator.ensure_floor(&id_space, fixed_id)?;
         entity.mark_as_new();
         Ok(())
     }
@@ -944,41 +945,46 @@ impl UserContext {
         self.set_language_code(code)
     }
 
-    fn id_space_entity<'a>(&'a self, entity: &'a str) -> &'a str {
-        self.entity(entity)
-            .or_else(|| {
-                // Generated constructors can pass their model name (e.g.
-                // research_academy), while metadata is keyed by the Rust type.
-                let type_name: String = entity
-                    .split('_')
-                    .flat_map(|word| {
-                        let mut chars = word.chars();
-                        chars
-                            .next()
-                            .map(|first| first.to_ascii_uppercase())
-                            .into_iter()
-                            .chain(chars)
-                    })
-                    .collect();
-                self.entity(&type_name).filter(|descriptor| {
-                    crate::canonical_id_space_entity(&descriptor.name) == entity
-                })
+    fn id_space_entity<'a>(&'a self, entity: &'a str) -> Cow<'a, str> {
+        if let Some(descriptor) = self.entity(entity) {
+            return Cow::Borrowed(&descriptor.inheritance_root().name);
+        }
+        // Generated constructors pass the model spelling. Preserve that
+        // spelling at the allocator boundary, including when routing a
+        // generated subtype to its family's model name.
+        let type_name: String = entity
+            .split('_')
+            .flat_map(|word| {
+                let mut chars = word.chars();
+                chars
+                    .next()
+                    .map(|first| first.to_ascii_uppercase())
+                    .into_iter()
+                    .chain(chars)
             })
-            .map(|descriptor| descriptor.inheritance_root().name.as_str())
-            .unwrap_or(entity)
+            .collect();
+        if let Some(descriptor) = self.entity(&type_name)
+            && descriptor.joined_parent.is_some()
+            && crate::canonical_id_space_entity(&descriptor.name) == entity
+        {
+            return Cow::Owned(crate::canonical_id_space_entity(
+                &descriptor.inheritance_root().name,
+            ));
+        }
+        Cow::Borrowed(entity)
     }
 
     pub fn generate_id(&self, entity: &str) -> Result<Option<u64>, RuntimeError> {
         self.internal_id_generator
             .as_ref()
-            .map(|generator| generator.generate_id(self.id_space_entity(entity)))
+            .map(|generator| generator.generate_id(&self.id_space_entity(entity)))
             .transpose()
     }
 
     pub fn next_id(&self, entity: &str) -> Result<u64, RuntimeError> {
         let id = match self.generate_id(entity)? {
             Some(id) => id,
-            None => local_id_generator().generate_id(self.id_space_entity(entity))?,
+            None => local_id_generator().generate_id(entity)?,
         };
         if id == 0 {
             return Err(RuntimeError::IdGeneration(format!(
