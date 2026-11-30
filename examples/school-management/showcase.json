@@ -19,7 +19,7 @@
   },
   "model": {
     "path": "models/school-model.xml",
-    "sha256": "975685da02ac2b9871add1ab26f5047998ba4e527bbc7c72f6e4befafb4a6840"
+    "sha256": "59de0e187cd8dca9a7076af636cc8cb9e74f5525fe22997da0edd43277b0a29b"
   },
   "producer": {
     "modelSHA256": "6ebf3cde81cd8b0b9ace41231a42d8ed28d384cc7cbc629a407ea0824f2b8a73",
