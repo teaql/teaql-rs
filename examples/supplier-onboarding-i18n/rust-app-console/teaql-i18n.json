@@ -4,103 +4,240 @@
     "locales": {
         "de": {
             "vocabulary": {
-            },
-            "messages": {
-            }
-        },
-        "ko": {
-            "vocabulary": {
-            },
-            "messages": {
-            }
-        },
-        "pt": {
-            "vocabulary": {
-            },
-            "messages": {
-            }
-        },
-        "zh-TW": {
-            "vocabulary": {
-            },
-            "messages": {
-            }
-        },
-        "fil": {
-            "vocabulary": {
-            },
-            "messages": {
-            }
-        },
-        "en": {
-            "vocabulary": {
-                "property.warehouse.id": "Id",
-                "property.warehouse.name": "Name",
-                "property.supplier.id": "Id",
-                "entity.supplier": "Supplier",
-                "entity.warehouse": "Warehouse",
-                "property.supplier.minimumOrderQuantity": "Minimum Order Quantity",
-                "property.supplier.name": "Name",
-                "property.supplier.warehouse": "Warehouse",
+                "property.warehouse.id": "Kennung",
+                "property.warehouse.name": "Lagername",
+                "property.supplier.id": "Kennung",
+                "entity.supplier": "Lieferant",
+                "entity.warehouse": "Lager",
+                "property.supplier.minimumOrderQuantity": "Mindestbestellmenge",
+                "property.supplier.name": "Lieferantenname",
+                "property.supplier.warehouse": "Lager",
                 "property.supplier.version": "Version",
                 "property.warehouse.version": "Version"
             },
             "messages": {
             }
         },
+        "ko": {
+            "vocabulary": {
+                "property.warehouse.id": "식별자",
+                "property.warehouse.name": "창고명",
+                "property.supplier.id": "식별자",
+                "entity.supplier": "공급업체",
+                "entity.warehouse": "창고",
+                "property.supplier.minimumOrderQuantity": "최소 주문 수량",
+                "property.supplier.name": "공급업체명",
+                "property.supplier.warehouse": "창고",
+                "property.supplier.version": "버전",
+                "property.warehouse.version": "버전"
+            },
+            "messages": {
+            }
+        },
+        "pt": {
+            "vocabulary": {
+                "property.warehouse.id": "identificador",
+                "property.warehouse.name": "nome do armazém",
+                "property.supplier.id": "identificador",
+                "entity.supplier": "fornecedor",
+                "entity.warehouse": "armazém",
+                "property.supplier.minimumOrderQuantity": "quantidade mínima do pedido",
+                "property.supplier.name": "nome do fornecedor",
+                "property.supplier.warehouse": "armazém",
+                "property.supplier.version": "versão",
+                "property.warehouse.version": "versão"
+            },
+            "messages": {
+            }
+        },
+        "zh-TW": {
+            "vocabulary": {
+                "property.warehouse.id": "識別碼",
+                "property.warehouse.name": "倉庫名稱",
+                "property.supplier.id": "識別碼",
+                "entity.supplier": "供應商",
+                "entity.warehouse": "倉庫",
+                "property.supplier.minimumOrderQuantity": "最小訂購量",
+                "property.supplier.name": "供應商名稱",
+                "property.supplier.warehouse": "倉庫",
+                "property.supplier.version": "版本",
+                "property.warehouse.version": "版本"
+            },
+            "messages": {
+            }
+        },
+        "fil": {
+            "vocabulary": {
+                "property.warehouse.id": "pantukoy",
+                "property.warehouse.name": "pangalan ng bodega",
+                "property.supplier.id": "pantukoy",
+                "entity.supplier": "tagapagtustos",
+                "entity.warehouse": "bodega",
+                "property.supplier.minimumOrderQuantity": "pinakamababang dami ng order",
+                "property.supplier.name": "pangalan ng tagapagtustos",
+                "property.supplier.warehouse": "bodega",
+                "property.supplier.version": "bersiyon",
+                "property.warehouse.version": "bersiyon"
+            },
+            "messages": {
+            }
+        },
+        "en": {
+            "vocabulary": {
+                "property.warehouse.id": "identifier",
+                "property.warehouse.name": "warehouse name",
+                "property.supplier.id": "identifier",
+                "entity.supplier": "Supplier",
+                "entity.warehouse": "Warehouse",
+                "property.supplier.minimumOrderQuantity": "minimum order quantity",
+                "property.supplier.name": "supplier name",
+                "property.supplier.warehouse": "Warehouse",
+                "property.supplier.version": "version",
+                "property.warehouse.version": "version"
+            },
+            "messages": {
+            }
+        },
         "fr": {
             "vocabulary": {
+                "property.warehouse.id": "identifiant",
+                "property.warehouse.name": "nom de l’entrepôt",
+                "property.supplier.id": "identifiant",
+                "entity.supplier": "fournisseur",
+                "entity.warehouse": "entrepôt",
+                "property.supplier.minimumOrderQuantity": "quantité minimale de commande",
+                "property.supplier.name": "nom du fournisseur",
+                "property.supplier.warehouse": "entrepôt",
+                "property.supplier.version": "version",
+                "property.warehouse.version": "version"
             },
             "messages": {
             }
         },
         "zh-CN": {
             "vocabulary": {
+                "property.warehouse.id": "标识符",
+                "property.warehouse.name": "仓库名称",
+                "property.supplier.id": "标识符",
                 "entity.supplier": "供应商",
                 "entity.warehouse": "仓库",
-                "property.supplier.warehouse": "仓库"
+                "property.supplier.minimumOrderQuantity": "最小订购量",
+                "property.supplier.name": "供应商名称",
+                "property.supplier.warehouse": "仓库",
+                "property.supplier.version": "版本",
+                "property.warehouse.version": "版本"
             },
             "messages": {
             }
         },
         "es": {
             "vocabulary": {
+                "property.warehouse.id": "identificador",
+                "property.warehouse.name": "nombre del almacén",
+                "property.supplier.id": "identificador",
+                "entity.supplier": "proveedor",
+                "entity.warehouse": "almacén",
+                "property.supplier.minimumOrderQuantity": "cantidad mínima de pedido",
+                "property.supplier.name": "nombre del proveedor",
+                "property.supplier.warehouse": "almacén",
+                "property.supplier.version": "versión",
+                "property.warehouse.version": "versión"
             },
             "messages": {
             }
         },
         "ar": {
             "vocabulary": {
+                "property.warehouse.id": "المعرّف",
+                "property.warehouse.name": "اسم المستودع",
+                "property.supplier.id": "المعرّف",
+                "entity.supplier": "المورد",
+                "entity.warehouse": "المستودع",
+                "property.supplier.minimumOrderQuantity": "الحد الأدنى لكمية الطلب",
+                "property.supplier.name": "اسم المورد",
+                "property.supplier.warehouse": "المستودع",
+                "property.supplier.version": "الإصدار",
+                "property.warehouse.version": "الإصدار"
             },
             "messages": {
             }
         },
         "vi": {
             "vocabulary": {
+                "property.warehouse.id": "mã định danh",
+                "property.warehouse.name": "tên kho",
+                "property.supplier.id": "mã định danh",
+                "entity.supplier": "nhà cung cấp",
+                "entity.warehouse": "kho",
+                "property.supplier.minimumOrderQuantity": "số lượng đặt hàng tối thiểu",
+                "property.supplier.name": "tên nhà cung cấp",
+                "property.supplier.warehouse": "kho",
+                "property.supplier.version": "phiên bản",
+                "property.warehouse.version": "phiên bản"
             },
             "messages": {
             }
         },
         "th": {
             "vocabulary": {
+                "property.warehouse.id": "รหัส",
+                "property.warehouse.name": "ชื่อคลังสินค้า",
+                "property.supplier.id": "รหัส",
+                "entity.supplier": "ผู้จัดจำหน่าย",
+                "entity.warehouse": "คลังสินค้า",
+                "property.supplier.minimumOrderQuantity": "จำนวนสั่งซื้อขั้นต่ำ",
+                "property.supplier.name": "ชื่อผู้จัดจำหน่าย",
+                "property.supplier.warehouse": "คลังสินค้า",
+                "property.supplier.version": "เวอร์ชัน",
+                "property.warehouse.version": "เวอร์ชัน"
             },
             "messages": {
             }
         },
         "uk": {
             "vocabulary": {
+                "property.warehouse.id": "ідентифікатор",
+                "property.warehouse.name": "назва складу",
+                "property.supplier.id": "ідентифікатор",
+                "entity.supplier": "постачальник",
+                "entity.warehouse": "склад",
+                "property.supplier.minimumOrderQuantity": "мінімальна кількість замовлення",
+                "property.supplier.name": "назва постачальника",
+                "property.supplier.warehouse": "склад",
+                "property.supplier.version": "версія",
+                "property.warehouse.version": "версія"
             },
             "messages": {
             }
         },
         "ja": {
             "vocabulary": {
+                "property.warehouse.id": "識別子",
+                "property.warehouse.name": "倉庫名",
+                "property.supplier.id": "識別子",
+                "entity.supplier": "仕入先",
+                "entity.warehouse": "倉庫",
+                "property.supplier.minimumOrderQuantity": "最小発注数量",
+                "property.supplier.name": "仕入先名",
+                "property.supplier.warehouse": "倉庫",
+                "property.supplier.version": "バージョン",
+                "property.warehouse.version": "バージョン"
             },
             "messages": {
             }
         },
         "id": {
             "vocabulary": {
+                "property.warehouse.id": "pengenal",
+                "property.warehouse.name": "nama gudang",
+                "property.supplier.id": "pengenal",
+                "entity.supplier": "pemasok",
+                "entity.warehouse": "gudang",
+                "property.supplier.minimumOrderQuantity": "jumlah pesanan minimum",
+                "property.supplier.name": "nama pemasok",
+                "property.supplier.warehouse": "gudang",
+                "property.supplier.version": "versi",
+                "property.warehouse.version": "versi"
             },
             "messages": {
             }

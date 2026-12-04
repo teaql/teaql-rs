@@ -69,7 +69,7 @@ class Scenario:
         self.validate(missing, phase="missing-application-translation")
 
 
-def compare(expected, observed):
+def compare(expected, observed, vocabulary, field_keys):
     phase = expected.get("phase")
     if phase:
         observed["phase"] = phase
@@ -84,6 +84,10 @@ def compare(expected, observed):
     if expected["type"] == "validation":
         if not observed.get("nativeRule") or not observed.get("message", "").strip():
             raise ValueError(f"Missing native rule or localized text: {observed}")
+        locale = observed["effectiveLocale"]
+        label = vocabulary["locales"][locale]["vocabulary"][field_keys[expected["location"]]]
+        if label not in observed["message"]:
+            raise ValueError(f"Missing localized field label {label!r}: {observed}")
 
 
 def execute(command, scenario, database, run_number):
@@ -101,12 +105,13 @@ def execute(command, scenario, database, run_number):
                     if line.startswith(PREFIX)]
     if len(observations) != len(scenario.steps):
         raise ValueError(f"Expected {len(scenario.steps)} native events, received {len(observations)}")
+    vocabulary = read_json(HERE / "vocabulary.json")
     current_locale = {}
     rejected_single_selection = False
     for (_, expected), observed in zip(scenario.steps, observations):
         if expected["type"] == "validation" and "effectiveLocale" not in expected:
             expected = {**expected, "effectiveLocale": current_locale[expected["context"]]}
-        compare(expected, observed)
+        compare(expected, observed, vocabulary, scenario.model["fieldVocabulary"])
         if expected["type"] == "locale":
             current_locale[observed["context"]] = observed["effectiveLocale"]
             rejected_single_selection |= not observed["accepted"] and "accepted" not in expected

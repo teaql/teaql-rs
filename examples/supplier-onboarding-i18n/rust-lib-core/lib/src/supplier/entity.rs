@@ -22,19 +22,19 @@ pub struct Supplier {
 #[teaql(id)]
     id: u64,
 
-// @source model.xml:6
+// @source model.xml:9
 #[teaql(max_length = 80)]
     name: String,
 
-// @source model.xml:6
+// @source model.xml:9
 #[teaql(integer32)]
     minimum_order_quantity: i64,
 #[teaql(version)]
     version: i64,
-// @source model.xml:6
+// @source model.xml:9
 #[teaql(column = "warehouse")]
     warehouse_id: u64,
-// @source model.xml:6
+// @source model.xml:9
 #[teaql(relation(target = "Warehouse", local_key = "warehouse_id", foreign_key = "id"))]
     warehouse: Option<Box<crate::Warehouse>>,
     #[teaql(dynamic)]
