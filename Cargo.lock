@@ -3568,6 +3568,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "teaql-object-reference"
+version = "8.3.1"
+dependencies = [
+ "aes-gcm",
+ "base64",
+ "serde_json",
+ "teaql-core",
+ "teaql-macros",
+ "teaql-runtime",
+ "tempfile",
+]
+
+[[package]]
 name = "teaql-object-storage-s3"
 version = "8.3.1"
 dependencies = [

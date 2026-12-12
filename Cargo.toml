@@ -2,6 +2,7 @@
 members = [
     "teaql-core",
     "teaql-object-storage-s3",
+    "teaql-object-reference",
     "teaql-http-reqwest",
     "teaql-sql",
     "teaql-runtime",

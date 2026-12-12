@@ -1,5 +1,5 @@
 //! Canonical graph locations shared by Checker and E diagnostics.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LocationSegment {
     Member(String),
     Index(usize),
@@ -39,7 +39,7 @@ impl JsonFieldNamingProfile {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct ObjectLocation {
     segments: Vec<LocationSegment>,
 }

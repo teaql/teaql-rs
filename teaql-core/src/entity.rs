@@ -12,7 +12,15 @@ pub struct EntityJsonTraversal {
     path: Vec<(&'static str, usize)>,
     strict_limits: Option<(usize, usize)>,
     visited: usize,
+    lifecycle: Option<JsonLifecycle>,
     failure: Option<EntityJsonTraversalError>,
+}
+
+/// Type-owned lifecycle facts, recorded separately from the wire record.
+#[derive(Default)]
+struct JsonLifecycle {
+    location: crate::object_location::ObjectLocation,
+    new_objects: BTreeSet<crate::object_location::ObjectLocation>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +36,44 @@ impl EntityJsonTraversal {
             strict_limits: Some((max_depth, max_nodes)),
             ..Self::default()
         }
+    }
+
+    /// Track explicit new-object state only for a boundary that requests it.
+    pub fn track_lifecycle(&mut self, root: crate::object_location::ObjectLocation, is_new: bool) {
+        let mut lifecycle = JsonLifecycle {
+            location: root,
+            ..Default::default()
+        };
+        if is_new {
+            lifecycle.new_objects.insert(lifecycle.location.clone());
+        }
+        self.lifecycle = Some(lifecycle);
+    }
+
+    pub fn new_objects(&self) -> Option<&BTreeSet<crate::object_location::ObjectLocation>> {
+        self.lifecycle.as_ref().map(|state| &state.new_objects)
+    }
+
+    pub fn child_values<T: Entity>(
+        &mut self,
+        name: &str,
+        index: Option<usize>,
+        child: &T,
+    ) -> Option<BTreeMap<String, Value>> {
+        let Some(state) = &mut self.lifecycle else {
+            return child.borrowed_json_values(self);
+        };
+        let mut location = state.location.clone().member(name);
+        if let Some(index) = index {
+            location = location.element(index);
+        }
+        if child.is_new() {
+            state.new_objects.insert(location.clone());
+        }
+        let parent = std::mem::replace(&mut state.location, location);
+        let value = child.borrowed_json_values(self);
+        self.lifecycle.as_mut()?.location = parent;
+        value
     }
 
     pub fn failure(&self) -> Option<EntityJsonTraversalError> {

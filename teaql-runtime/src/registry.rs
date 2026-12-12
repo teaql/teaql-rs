@@ -113,7 +113,7 @@ pub(crate) struct JsonEdgeRequest<'a> {
     pub many: bool,
 }
 type JsonEdgeDecoder = fn(
-    Vec<(u64, CompactRow)>,
+    Vec<(u64, CompactRow, bool)>,
     &EntityRuntimeState,
     &mut EntityGraphBuilder,
     JsonEdgeRequest<'_>,
@@ -165,23 +165,26 @@ impl InMemoryEntityGraphDecoderRegistry {
             Ok(T::supports_dynamic_property_load())
         }
         fn json_edge<T: Entity + IdentifiableEntity + Send + Sync + 'static>(
-            rows: Vec<(u64, CompactRow)>,
+            rows: Vec<(u64, CompactRow, bool)>,
             root: &EntityRuntimeState,
             graph: &mut EntityGraphBuilder,
             edge: JsonEdgeRequest<'_>,
         ) -> Result<(), EntityError> {
             let mut shapes = ReadHydrationShapes::default();
-            if edge.many {
-                let mut data = Vec::with_capacity(rows.len());
-                for (view, row) in rows {
-                    let scoped =
-                        EntityRuntimeState::fresh_with_weak_graph(root).with_json_view(view);
-                    data.push(decode_compact_row_with_read_metadata::<T>(
-                        row,
-                        &scoped,
-                        &mut shapes,
-                    )?);
+            let mut hydrate = |(view, row, is_new)| -> Result<T, EntityError> {
+                let scoped = EntityRuntimeState::fresh_with_weak_graph(root).with_json_view(view);
+                let mut value =
+                    decode_compact_row_with_read_metadata::<T>(row, &scoped, &mut shapes)?;
+                if is_new {
+                    value.mark_as_new();
                 }
+                Ok(value)
+            };
+            if edge.many {
+                let data = rows
+                    .into_iter()
+                    .map(&mut hydrate)
+                    .collect::<Result<Vec<_>, _>>()?;
                 graph.install_json_relation_list(
                     root.json_view_id(),
                     edge.owner,
@@ -194,15 +197,7 @@ impl InMemoryEntityGraphDecoderRegistry {
                     },
                 );
             } else {
-                let value = rows
-                    .into_iter()
-                    .next()
-                    .map(|(view, row)| {
-                        let scoped =
-                            EntityRuntimeState::fresh_with_weak_graph(root).with_json_view(view);
-                        decode_compact_row_with_read_metadata::<T>(row, &scoped, &mut shapes)
-                    })
-                    .transpose()?;
+                let value = rows.into_iter().next().map(hydrate).transpose()?;
                 graph.install_typed_relation_option(
                     root.json_view_id(),
                     edge.owner,
@@ -353,7 +348,7 @@ impl InMemoryEntityGraphDecoderRegistry {
     pub(crate) fn decode_json_edge(
         &self,
         entity: &str,
-        rows: Vec<(u64, CompactRow)>,
+        rows: Vec<(u64, CompactRow, bool)>,
         root: &EntityRuntimeState,
         graph: &mut EntityGraphBuilder,
         edge: JsonEdgeRequest<'_>,

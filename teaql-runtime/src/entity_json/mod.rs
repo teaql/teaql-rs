@@ -1,6 +1,8 @@
 //! Model-owned entity JSON. Never infer logical types from a JSON value or a
 //! field's spelling, and never fall back to the lossy presentation serializer.
 mod input;
+mod mapping;
+pub use mapping::{EntityIdentityMapping, EntityJsonMapping, IdentityMembers};
 mod output;
 mod scalar;
 
@@ -9,7 +11,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
-use teaql_core::{Entity, EntityJsonTraversal, EntityJsonTraversalError};
+use teaql_core::Entity;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
@@ -83,15 +85,46 @@ impl Field {
 #[derive(Debug, Clone)]
 pub struct Definition {
     name: String,
+    ksml_type: String,
     fields: Vec<Field>,
 }
 impl Definition {
     pub fn new(name: impl Into<String>, fields: Vec<Field>) -> Self {
+        let name = name.into();
+        let ksml_type = model_element_name(&name);
         Self {
-            name: name.into(),
+            name,
+            ksml_type,
             fields,
         }
     }
+
+    /// Preserve the original model element spelling if the native type name
+    /// cannot reconstruct it, e.g. an acronym or a nonstandard identifier.
+    pub fn with_ksml_type(mut self, name: impl Into<String>) -> Self {
+        self.ksml_type = name.into();
+        self
+    }
+}
+
+// Match the default Java EntityDescriptor/NamingCase conversion. Consecutive
+// capitals form individual words, e.g. URLItem -> u_r_l_item. Java iterates
+// UTF-16 chars, hence supplementary characters remain exactly as provided.
+fn model_element_name(native_type: &str) -> String {
+    let mut result = String::with_capacity(native_type.len());
+    let mut previous = None;
+    for ch in native_type.chars() {
+        if ch.len_utf16() == 1 && ch.is_uppercase() {
+            if previous.is_some_and(|prev| prev != '_') {
+                result.push('_');
+            }
+            result.push(ch.to_lowercase().next().unwrap_or(ch));
+        } else {
+            result.push(ch);
+        }
+        previous = Some(ch);
+    }
+    result
 }
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -141,6 +174,7 @@ impl serde::Serialize for Error {
 }
 #[derive(Debug)]
 struct Schema {
+    ksml_type: String,
     fields: Vec<Field>,
     names: [BTreeMap<String, usize>; 3],
     keys: BTreeSet<String>,
@@ -148,6 +182,8 @@ struct Schema {
 #[derive(Debug, Clone)]
 pub struct Model {
     schemas: Arc<BTreeMap<String, Schema>>,
+    reserved_names: Arc<BTreeSet<String>>,
+    unique_model_types: bool,
     limits: Limits,
 }
 pub(super) fn failure(code: &'static str, location: &ObjectLocation, path: &str) -> Error {
@@ -244,6 +280,7 @@ impl Model {
             schemas.insert(
                 definition.name,
                 Schema {
+                    ksml_type: definition.ksml_type,
                     fields: definition.fields,
                     names,
                     keys,
@@ -260,8 +297,29 @@ impl Model {
                 }
             }
         }
+        // Native types must resolve to distinct authenticated model names. A
+        // conflicting optional binding does not disable ordinary JSON.
+        let mut seen_types = BTreeSet::new();
+        let unique_model_types = schemas.values().all(|schema| {
+            !schema.ksml_type.is_empty() && seen_types.insert(schema.ksml_type.as_str())
+        });
+        // Adapter configuration is per call; never rescan the business model to
+        // find a collision in its reserved, underscore-prefixed transport namespace.
+        let reserved_names = schemas
+            .values()
+            .flat_map(|schema| {
+                schema
+                    .keys
+                    .iter()
+                    .chain(schema.names.iter().flat_map(|names| names.keys()))
+            })
+            .filter(|name| name.starts_with('_'))
+            .cloned()
+            .collect();
         Ok(Self {
             schemas: Arc::new(schemas),
+            reserved_names: Arc::new(reserved_names),
+            unique_model_types,
             limits: Limits::default(),
         })
     }
@@ -286,38 +344,8 @@ impl Model {
         entity: &T,
         profile: JsonFieldNamingProfile,
     ) -> Result<String, Error> {
-        let mut traversal =
-            EntityJsonTraversal::for_strict_wire(self.limits.max_depth, self.limits.max_nodes);
-        let record = entity.borrowed_json_values(&mut traversal);
-        if let Some(error) = traversal.failure() {
-            return Err(failure(
-                match error {
-                    EntityJsonTraversalError::Cycle => "WIRE_ENTITY_CYCLE",
-                    EntityJsonTraversalError::Limit => "WIRE_JSON_LIMIT",
-                    EntityJsonTraversalError::DynamicPropertyCollision => "WIRE_FIELD_COLLISION",
-                },
-                &ObjectLocation::root(),
-                "",
-            ));
-        }
-        let record = record
-            .ok_or_else(|| failure("WIRE_ENTITY_CARRIER_REQUIRED", &ObjectLocation::root(), ""))?;
-        let mut budget = self.limits.max_nodes;
-        let value = self.write_entity(
-            T::ENTITY_NAME,
-            &record,
-            profile,
-            &ObjectLocation::root(),
-            "",
-            0,
-            &mut budget,
-        )?;
-        let output = serde_json::to_string(&value)
-            .map_err(|_| failure("WIRE_INVALID_JSON", &ObjectLocation::root(), ""))?;
-        if output.len() > self.limits.max_bytes {
-            return Err(failure("WIRE_JSON_LIMIT", &ObjectLocation::root(), ""));
-        }
-        Ok(output)
+        self.ordinary_mapping()
+            .serialize_at(entity, profile, &ObjectLocation::root())
     }
     /// Presentation hydration, not proof that caller-supplied values are a
     /// verified editing snapshot. Save authorization remains a server concern.
@@ -327,11 +355,8 @@ impl Model {
         payload: &str,
         profile: JsonFieldNamingProfile,
     ) -> Result<T, Error> {
-        let node = input::parse(payload, self.limits)?;
-        let value = self.read_entity(T::ENTITY_NAME, node, profile, &ObjectLocation::root(), "")?;
-        context
-            .decode_json_entity::<T>(&value)
-            .map_err(|_| failure("WIRE_ENTITY_HYDRATION", &ObjectLocation::root(), ""))
+        self.ordinary_mapping()
+            .deserialize_at(context, payload, profile, &ObjectLocation::root())
     }
     pub fn deserialize_many<T: Entity>(
         &self,
@@ -339,33 +364,21 @@ impl Model {
         payload: &str,
         profile: JsonFieldNamingProfile,
     ) -> Result<Vec<T>, Error> {
-        let input::Node::Array(nodes) = input::parse(payload, self.limits)? else {
-            return Err(failure(
-                "WIRE_ENTITY_ARRAY_REQUIRED",
-                &ObjectLocation::root(),
-                "",
-            ));
-        };
-        let values = nodes
-            .into_iter()
-            .enumerate()
-            .map(|(index, node)| {
-                self.read_entity(
-                    T::ENTITY_NAME,
-                    node,
-                    profile,
-                    &ObjectLocation::root().element(index),
-                    &pointer("", &index.to_string()),
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        context
-            .decode_json_entities::<T>(&serde_json::Value::Array(values))
-            .map_err(|_| failure("WIRE_ENTITY_HYDRATION", &ObjectLocation::root(), ""))
+        self.ordinary_mapping()
+            .deserialize_many(context, payload, profile)
     }
 }
 
 impl UserContext {
+    /// Report incomplete model identity without logging IDs, versions or tokens.
+    pub fn warn_missing_entity_identity(&self, entity: &str, location: &ObjectLocation) {
+        self.runtime_logger.write(
+            "WARN",
+            "entity.identity_incomplete",
+            "Entity identity is incomplete",
+            serde_json::json!({"entity": entity, "location":location.instance_path()}),
+        );
+    }
     pub fn encode_entity_json<T: Entity>(
         &self,
         entity: &T,
