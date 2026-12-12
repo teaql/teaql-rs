@@ -2232,6 +2232,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "order-line-editor"
+version = "8.3.1"
+dependencies = [
+ "serde_json",
+ "teaql-core",
+ "teaql-macros",
+ "teaql-object-reference",
+ "teaql-runtime",
+]
+
+[[package]]
 name = "outref"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
