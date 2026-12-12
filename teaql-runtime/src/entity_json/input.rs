@@ -1,6 +1,6 @@
 use super::{
-    Error, JsonFieldNamingProfile, Kind, Limits, Model, ObjectLocation, failure, pointer,
-    profile_index, scalar,
+    EntityJsonMapping, Error, IdentityMembers, JsonFieldNamingProfile, Kind, Limits,
+    ObjectLocation, failure, pointer, profile_index, scalar,
 };
 use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::{Number, Value as Json};
@@ -154,7 +154,7 @@ impl Node {
         })
     }
 }
-impl Model {
+impl EntityJsonMapping<'_> {
     pub(super) fn read_entity(
         &self,
         entity: &str,
@@ -163,13 +163,54 @@ impl Model {
         location: &ObjectLocation,
         path: &str,
     ) -> Result<Json, Error> {
-        let schema = self.schema(entity, location, path)?;
+        let schema = self.model.schema(entity, location, path)?;
         let Node::Object(values) = node else {
+            if let Some(mapping) = self.identity
+                && matches!(node, Node::Text(_) | Node::Number(_))
+            {
+                return Err(failure(mapping.scalar_relation_error(), location, path));
+            }
             return Err(failure("WIRE_ENTITY_OBJECT_REQUIRED", location, path));
         };
         let mut seen = BTreeSet::new();
         let mut result = BTreeMap::new();
+        if let Some(mapping) = self.identity {
+            let mut members = IdentityMembers::default();
+            for (name, value) in &values {
+                if name == mapping.wire_member() {
+                    members.reference_count += 1;
+                    if let Node::Text(text) = value {
+                        members.reference = Some(text);
+                    }
+                } else if let Some(index) = schema.names[profile_index(profile)].get(name) {
+                    match schema.fields[*index].kind {
+                        Kind::Id => members.id_count += 1,
+                        Kind::Version => members.version_count += 1,
+                        _ => (),
+                    }
+                }
+            }
+            if let Some((id, version)) = mapping
+                .decode(&schema.ksml_type, members, location)
+                .map_err(|code| failure(code, location, path))?
+            {
+                for field in &schema.fields {
+                    match field.kind {
+                        Kind::Id => {
+                            result.insert(field.record.clone(), Json::from(id));
+                        }
+                        Kind::Version => {
+                            result.insert(field.record.clone(), Json::from(version));
+                        }
+                        _ => (),
+                    }
+                }
+            }
+        }
         for (spelling, node) in values {
+            if self.identity.is_some_and(|m| spelling == m.wire_member()) {
+                continue;
+            }
             let child_path = pointer(path, &spelling);
             if super::reserved(&spelling) {
                 return Err(failure(
@@ -223,16 +264,17 @@ impl Model {
                     if matches!(node, Node::Object(_)) {
                         let detail =
                             self.read_entity(target, node, profile, &child, &child_path)?;
-                        let target_schema = self.schema(target, &child, &child_path)?;
+                        let target_schema = self.model.schema(target, &child, &child_path)?;
                         let id = target_schema
                             .fields
                             .iter()
                             .find(|field| matches!(field.kind, Kind::Id))
-                            .and_then(|field| detail.get(&field.record))
-                            .ok_or_else(|| {
-                                failure("WIRE_REFERENCE_ID_REQUIRED", &child, &child_path)
-                            })?;
-                        result.insert(field.record.clone(), id.clone());
+                            .and_then(|field| detail.get(&field.record));
+                        if let Some(id) = id {
+                            result.insert(field.record.clone(), id.clone());
+                        } else if self.identity.is_none() {
+                            return Err(failure("WIRE_REFERENCE_ID_REQUIRED", &child, &child_path));
+                        }
                         result.insert(detail_key.clone(), detail);
                         continue;
                     }
@@ -242,6 +284,12 @@ impl Model {
                         // its Loaded(null) marker through graph hydration.
                         result.insert(detail_key.clone(), Json::Null);
                         Json::Null
+                    } else if let Some(mapping) = self.identity {
+                        return Err(failure(
+                            mapping.scalar_relation_error(),
+                            &child,
+                            &child_path,
+                        ));
                     } else {
                         Json::Number(
                             scalar::read_id(node)
@@ -286,7 +334,7 @@ impl Model {
             Kind::One { .. } | Kind::Many { .. } => result.contains_key(&field.record),
             _ => false,
         });
-        if has_graph_input {
+        if has_graph_input && self.identity.is_none() {
             let identity = schema
                 .fields
                 .iter()

@@ -1,0 +1,19 @@
+[package]
+name = "teaql-object-reference"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Protected JSON object identities for TeaQL"
+repository.workspace = true
+
+[dependencies]
+teaql-core.workspace = true
+teaql-runtime.workspace = true
+aes-gcm.workspace = true
+base64.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+teaql-macros.workspace = true
+serde_json.workspace = true

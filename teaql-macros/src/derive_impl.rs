@@ -694,10 +694,10 @@ pub fn expand_teaql_entity(input: DeriveInput) -> proc_macro2::TokenStream {
                 };
                 relations.push(quote! {
                     if let Some(entity) = #embedded {
-                        record.insert(#name.to_owned(), ::teaql_core::Value::Object(::teaql_core::Entity::borrowed_json_values(entity, traversal)?));
+                        record.insert(#name.to_owned(), ::teaql_core::Value::Object(traversal.child_values(#name, None, entity)?));
                     } else if self.__load_state.is_loaded(#name) {
                         if let Some(entity) = #resolve {
-                            record.insert(#name.to_owned(), ::teaql_core::Value::Object(::teaql_core::Entity::borrowed_json_values(entity, traversal)?));
+                            record.insert(#name.to_owned(), ::teaql_core::Value::Object(traversal.child_values(#name, None, entity)?));
                         } else if #null_value {
                             record.insert(#name.to_owned(), ::teaql_core::Value::Null);
                         }
@@ -722,7 +722,7 @@ pub fn expand_teaql_entity(input: DeriveInput) -> proc_macro2::TokenStream {
                     relations.push(quote! {
                         if self.__load_state.is_loaded(#name) && let Some(list) = self.#state_ident.resolve_relation_list::<#target>(#entity_name, self.#id_ident, #name) {
                             let mut items = Vec::with_capacity(list.len());
-                            for entity in &list.data { items.push(::teaql_core::Value::Object(::teaql_core::Entity::borrowed_json_values(entity, traversal)?)); }
+                            for (index, entity) in list.data.iter().enumerate() { items.push(::teaql_core::Value::Object(traversal.child_values(#name, Some(index), entity)?)); }
                             record.insert(#name.to_owned(), ::teaql_core::Value::List(items));
                         }
                     });
@@ -730,7 +730,7 @@ pub fn expand_teaql_entity(input: DeriveInput) -> proc_macro2::TokenStream {
                     relations.push(quote! {
                         if self.__load_state.is_loaded(#name) && let Some(edge) = self.#state_ident.resolve_relation_option::<#target>(#entity_name, self.#id_ident, #name) {
                             let value = match edge {
-                                Some(entity) => ::teaql_core::Value::Object(::teaql_core::Entity::borrowed_json_values(entity, traversal)?),
+                                Some(entity) => ::teaql_core::Value::Object(traversal.child_values(#name, None, entity)?),
                                 None => ::teaql_core::Value::Null,
                             };
                             record.insert(#name.to_owned(), value);

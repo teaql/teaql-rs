@@ -2,6 +2,7 @@
 members = [
     "teaql-core",
     "teaql-object-storage-s3",
+    "teaql-object-reference",
     "teaql-http-reqwest",
     "teaql-sql",
     "teaql-runtime",
@@ -9,6 +10,7 @@ members = [
     "teaql-provider-mysql",
     "teaql-provider-sqlite",
     "teaql-macros",
+    "examples/order-line-editor",
     "examples", "teaql-data-service", "teaql-web-integration-axum", "teaql-cache-integration-redis", "teaql-provider-meilisearch",
     "teaql-provider-linux",
     "teaql-cloud-core",

@@ -13,14 +13,36 @@ impl UserContext {
         &self,
         value: &serde_json::Value,
     ) -> Result<T, EntityError> {
+        self.decode_mapped_json_entity(value, false)
+    }
+
+    pub(crate) fn decode_mapped_json_entity<T: Entity>(
+        &self,
+        value: &serde_json::Value,
+        allow_new: bool,
+    ) -> Result<T, EntityError> {
         let descriptor = self.json_descriptor::<T>()?;
-        decode_value::<T>(self, descriptor, value, &mut NativeJsonShapes::default())
+        decode_value::<T>(
+            self,
+            descriptor,
+            value,
+            &mut NativeJsonShapes::default(),
+            allow_new,
+        )
     }
 
     /// Compatible actual projections share immutable geometry; payloads and mutation state stay private.
     pub fn decode_json_entities<T: Entity>(
         &self,
         value: &serde_json::Value,
+    ) -> Result<Vec<T>, EntityError> {
+        self.decode_mapped_json_entities(value, false)
+    }
+
+    pub(crate) fn decode_mapped_json_entities<T: Entity>(
+        &self,
+        value: &serde_json::Value,
+        allow_new: bool,
     ) -> Result<Vec<T>, EntityError> {
         let descriptor = self.json_descriptor::<T>()?;
         let array = value
@@ -29,7 +51,7 @@ impl UserContext {
         let mut shapes = NativeJsonShapes::default();
         array
             .iter()
-            .map(|value| decode_value::<T>(self, descriptor, value, &mut shapes))
+            .map(|value| decode_value::<T>(self, descriptor, value, &mut shapes, allow_new))
             .collect()
     }
 

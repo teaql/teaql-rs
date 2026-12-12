@@ -15,11 +15,21 @@ pub(super) fn decode_value<'a, T: Entity>(
     descriptor: &'a EntityDescriptor,
     value: &'a serde_json::Value,
     shapes: &mut NativeJsonShapes<'a>,
+    allow_new: bool,
 ) -> Result<T, EntityError> {
     if !has_relation_input(descriptor, value) {
-        return T::from_compact_row(native_row::<T>(descriptor, value, shapes)?);
+        let row = native_row::<T>(descriptor, value, shapes)?;
+        let is_new = allow_new && missing_identity(descriptor, &row);
+        let mut entity = T::from_compact_row(row)?;
+        if is_new {
+            entity.mark_as_new();
+        }
+        return Ok(entity);
     }
-    let mut plan = GraphJsonPlan::default();
+    let mut plan = GraphJsonPlan {
+        allow_new,
+        ..Default::default()
+    };
     plan.capabilities.insert(
         descriptor.name.as_str(),
         T::supports_dynamic_property_load(),
@@ -27,14 +37,27 @@ pub(super) fn decode_value<'a, T: Entity>(
     let parsed = parse_graph(context, descriptor, value, shapes, &mut plan, 0)?;
     let root = crate::EntityRuntimeState::default();
     let mut graph = crate::EntityGraphBuilder::for_json_read();
-    let (view, row) = install_edges(context, parsed, &root, &mut graph)?;
+    let (view, row, is_new) = install_edges(context, parsed, &root, &mut graph)?;
     root.freeze_graph(graph)
         .map_err(|_| error(&descriptor.name, "graph could not be frozen"))?;
-    T::from_compact_row_with_context(row, &root.with_json_view(view))
+    let mut entity = T::from_compact_row_with_context(row, &root.with_json_view(view))?;
+    if is_new {
+        entity.mark_as_new();
+    }
+    Ok(entity)
+}
+
+fn missing_identity(descriptor: &EntityDescriptor, row: &CompactRow) -> bool {
+    descriptor
+        .properties
+        .iter()
+        .find(|property| property.is_id)
+        .is_some_and(|property| row.get(&property.name).is_none())
 }
 
 #[derive(Default)]
 struct GraphJsonPlan<'a> {
+    allow_new: bool,
     nodes: usize,
     capabilities: HashMap<&'a str, bool>,
     native_views: HashMap<(&'a str, u64), NativeViews<'a>>,
@@ -46,6 +69,7 @@ struct NativeViews<'a> {
     additional: Vec<&'a serde_json::Value>,
 }
 struct ParsedGraph<'a> {
+    is_new: bool,
     view: u64,
     descriptor: &'a EntityDescriptor,
     row: CompactRow,
@@ -81,6 +105,7 @@ fn parse_graph<'a>(
         supports
     };
     let mut row = scalar_row(descriptor, value, shapes, supports, true)?;
+    let is_new = plan.allow_new && missing_identity(descriptor, &row);
     let mut edges = Vec::new();
     for relation in &descriptor.relations {
         let Some(payload) = value
@@ -97,6 +122,9 @@ fn parse_graph<'a>(
         let owner_id = row
             .get(&identity.name)
             .and_then(Value::try_u64)
+            // Identity-less input is a server-approved create candidate. Its
+            // edges are already isolated by json_view, including two new siblings.
+            .or_else(|| is_new.then_some(0))
             .ok_or_else(|| {
                 error(
                     &descriptor.name,
@@ -160,36 +188,36 @@ fn parse_graph<'a>(
                 )
             })?;
         if !relation.many && !local.is_id {
-            let supplied = children
-                .first()
-                .map(|child| {
-                    let foreign = target
-                        .properties
-                        .iter()
-                        .find(|p| {
-                            p.name == relation.foreign_key || p.column_name == relation.foreign_key
-                        })
-                        .ok_or_else(|| {
-                            error(&target.name, "relation foreign key is not a model property")
-                        })?;
-                    child
-                        .row
-                        .get(&foreign.name)
-                        .cloned()
-                        .ok_or_else(|| error(&target.name, "relation target key was not loaded"))
-                })
-                .transpose()?
-                .unwrap_or(Value::Null);
-            if let Some(existing) = row.get(&local.name) {
-                if !same_key(existing, &supplied) {
-                    return Err(error(
-                        &descriptor.name,
-                        "relation target conflicts with the loaded foreign key",
-                    ));
+            let supplied = if let Some(child) = children.first() {
+                let foreign = target
+                    .properties
+                    .iter()
+                    .find(|p| {
+                        p.name == relation.foreign_key || p.column_name == relation.foreign_key
+                    })
+                    .ok_or_else(|| {
+                        error(&target.name, "relation foreign key is not a model property")
+                    })?;
+                let key = child.row.get(&foreign.name).cloned();
+                if key.is_none() && !(child.is_new && foreign.is_id) {
+                    return Err(error(&target.name, "relation target key was not loaded"));
                 }
+                key
             } else {
-                let supplied = scalar(&descriptor.name, local, &supplied.to_json_value())?;
-                row.insert(local.name.clone(), supplied);
+                Some(Value::Null)
+            };
+            if let Some(supplied) = supplied {
+                if let Some(existing) = row.get(&local.name) {
+                    if !same_key(existing, &supplied) {
+                        return Err(error(
+                            &descriptor.name,
+                            "relation target conflicts with the loaded foreign key",
+                        ));
+                    }
+                } else {
+                    let supplied = scalar(&descriptor.name, local, &supplied.to_json_value())?;
+                    row.insert(local.name.clone(), supplied);
+                }
             }
         }
         if relation.many || local.is_id {
@@ -255,6 +283,7 @@ fn parse_graph<'a>(
         }
     }
     Ok(ParsedGraph {
+        is_new,
         view,
         descriptor,
         row,
@@ -328,7 +357,7 @@ fn install_edges(
     parsed: ParsedGraph<'_>,
     root: &crate::EntityRuntimeState,
     graph: &mut crate::EntityGraphBuilder,
-) -> Result<(u64, CompactRow), EntityError> {
+) -> Result<(u64, CompactRow, bool), EntityError> {
     let owner = crate::EntityRuntimeState::fresh_with_weak_graph(root).with_json_view(parsed.view);
     for edge in parsed.edges {
         let mut rows = Vec::with_capacity(edge.children.len());
@@ -348,5 +377,5 @@ fn install_edges(
             },
         )?;
     }
-    Ok((parsed.view, parsed.row))
+    Ok((parsed.view, parsed.row, parsed.is_new))
 }

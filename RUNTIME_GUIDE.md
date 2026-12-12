@@ -578,6 +578,8 @@ Current `ensure_schema` scope:
 
 ## Examples
 
+The [order line editor](examples/order-line-editor/README.md) runs a complete quantity update using protected object references.
+
 Runnable examples live in the `teaql-examples` workspace package:
 
 ```bash

@@ -1,8 +1,10 @@
+use super::EntityIdentityMapping;
 use super::{
     Error, Field, JsonFieldNamingProfile, Kind, Model, ObjectLocation, failure, pointer, scalar,
 };
 use serde_json::Value as Json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Deref;
 use teaql_core::Value;
 fn key(value: &Value) -> Option<u64> {
     match value {
@@ -11,7 +13,18 @@ fn key(value: &Value) -> Option<u64> {
         _ => None,
     }
 }
-impl Model {
+pub(super) struct Writer<'a> {
+    pub(super) model: &'a Model,
+    pub(super) identity: Option<&'a dyn EntityIdentityMapping>,
+    pub(super) new_objects: Option<&'a BTreeSet<ObjectLocation>>,
+}
+impl Deref for Writer<'_> {
+    type Target = Model;
+    fn deref(&self) -> &Model {
+        self.model
+    }
+}
+impl Writer<'_> {
     fn tick(
         &self,
         depth: usize,
@@ -42,6 +55,35 @@ impl Model {
         self.tick(depth, budget, location, path)?;
         let schema = self.schema(entity, location, path)?;
         let mut output = serde_json::Map::new();
+        if let Some(mapping) = self.identity {
+            let name = mapping.wire_member();
+            if record.contains_key(name) {
+                return Err(failure(mapping.reserved_field_error(), location, path));
+            }
+            let identity_value = |kind| {
+                schema
+                    .fields
+                    .iter()
+                    .find(|field| field.kind == kind)
+                    .and_then(|field| record.get(&field.record))
+            };
+            let is_new = self
+                .new_objects
+                .is_some_and(|locations| locations.contains(location));
+            if let Some(reference) = mapping
+                .encode(
+                    &schema.ksml_type,
+                    identity_value(Kind::Id),
+                    identity_value(Kind::Version),
+                    is_new,
+                    location,
+                )
+                .map_err(|code| failure(code, location, path))?
+            {
+                self.tick(depth + 1, budget, location, path)?;
+                output.insert(name.to_owned(), Json::String(reference));
+            }
+        }
         for name in record.keys() {
             if super::reserved(name) {
                 return Err(failure(
@@ -59,6 +101,9 @@ impl Model {
             }
         }
         for field in &schema.fields {
+            if self.identity.is_some() && matches!(field.kind, Kind::Id | Kind::Version) {
+                continue;
+            }
             let spelling = profile.render(&field.canonical);
             let child = location.clone().member(&field.canonical);
             let child_path = pointer(path, &spelling);
@@ -74,11 +119,11 @@ impl Model {
                             .iter()
                             .find(|field| matches!(field.kind, Kind::Id))
                             .and_then(|field| detail.get(&field.record))
-                            .and_then(key)
-                            .ok_or_else(|| {
-                                failure("WIRE_REFERENCE_ID_REQUIRED", &child, &child_path)
-                            })?;
-                        if value.is_some_and(|value| key(value) != Some(id)) {
+                            .and_then(key);
+                        if id.is_none() && self.identity.is_none() {
+                            return Err(failure("WIRE_REFERENCE_ID_REQUIRED", &child, &child_path));
+                        }
+                        if id.is_some() && value.is_some_and(|value| key(value) != id) {
                             return Err(failure("WIRE_REFERENCE_ID_MISMATCH", &child, &child_path));
                         }
                         output.insert(
@@ -153,12 +198,35 @@ impl Model {
                 self.check_json(&json, &child, &child_path, depth + 1, budget)?;
                 json
             } else {
-                self.tick(depth + 1, budget, &child, &child_path)?;
-                if let Kind::Reference { .. } = &field.kind {
+                if let Kind::Reference { target, .. } = &field.kind {
+                    if self.identity.is_some() && !matches!(value, Value::Null) {
+                        let schema = self.schema(target, &child, &child_path)?;
+                        let identity = schema
+                            .fields
+                            .iter()
+                            .find(|f| matches!(f.kind, Kind::Id))
+                            .expect("validated identity");
+                        let partial = BTreeMap::from([(identity.record.clone(), value.clone())]);
+                        output.insert(
+                            spelling,
+                            self.write_entity(
+                                target,
+                                &partial,
+                                profile,
+                                &child,
+                                &child_path,
+                                depth + 1,
+                                budget,
+                            )?,
+                        );
+                        continue;
+                    }
+                    self.tick(depth + 1, budget, &child, &child_path)?;
                     let reference = Field::new(&field.canonical, &field.record, Kind::Id)
                         .nullable(field.nullable);
                     scalar::write(&reference, value, &child, &child_path)?
                 } else {
+                    self.tick(depth + 1, budget, &child, &child_path)?;
                     scalar::write(field, value, &child, &child_path)?
                 }
             };

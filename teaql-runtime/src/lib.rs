@@ -39,6 +39,7 @@ pub use runtime_logging::{
 };
 mod mutation_policy;
 mod mutation_version;
+pub mod object_reference;
 pub mod object_storage;
 #[cfg(test)]
 mod requested_list_count_tests;

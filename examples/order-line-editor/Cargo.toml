@@ -1,0 +1,12 @@
+[package]
+name = "order-line-editor"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+serde_json.workspace = true
+teaql-core.workspace = true
+teaql-macros.workspace = true
+teaql-object-reference = { path = "../../teaql-object-reference" }
+teaql-runtime.workspace = true
