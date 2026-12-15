@@ -52,9 +52,12 @@ impl EntityIdentityMapping for Adapter<'_> {
             return Ok(None);
         }
         let available = |value: &&Value| !matches!(value, Value::Null | Value::TypedNull(_));
-        let (Some(id), Some(version)) = (id.filter(available), version.filter(available)) else {
-            self.context.warn_missing_entity_identity(entity, location);
-            return Ok(None);
+        let (id, version) = match (id.filter(available), version.filter(available)) {
+            (Some(id), Some(version)) => (id, version),
+            _ => {
+                self.context.warn_missing_entity_identity(entity, location);
+                return Ok(None);
+            }
         };
         let signed = |value: &Value| match value {
             Value::U64(n) => i64::try_from(*n).ok(),

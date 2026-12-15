@@ -147,12 +147,15 @@ impl IdSetStore for InMemoryIdSetStore {
         while sets.len() >= self.max_entries
             || Self::retained_bytes(&sets).saturating_add(incoming_bytes) > self.max_bytes
         {
-            let Some(oldest) = sets
+            let oldest = match sets
                 .iter()
                 .min_by_key(|(_, value)| value.expires_at)
                 .map(|(key, _)| key.clone())
-            else {
-                break;
+            {
+                Some(oldest) => oldest,
+                _ => {
+                    break;
+                }
             };
             sets.remove(&oldest);
         }

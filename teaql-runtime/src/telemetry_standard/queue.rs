@@ -46,18 +46,19 @@ impl Quota {
     fn admit(&self, push: impl FnOnce()) {
         let failure = {
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if state.closed {
-                Some(LossReason::Shutdown)
-            } else if state.outstanding >= self.capacity {
-                Some(LossReason::QueueOverflow)
-            } else {
-                state.outstanding += 1;
-                // SDK queue handoff is try_send, never network IO or business work.
-                if catch_unwind(AssertUnwindSafe(push)).is_err() {
-                    state.outstanding -= 1;
-                    Some(LossReason::HandoffFailure)
-                } else {
-                    None
+            match state.outstanding {
+                _ if state.closed => Some(LossReason::Shutdown),
+                used if used >= self.capacity => Some(LossReason::QueueOverflow),
+                _ => {
+                    state.outstanding += 1;
+                    // SDK queue handoff is try_send, never network IO or business work.
+                    match catch_unwind(AssertUnwindSafe(push)).is_err() {
+                        true => {
+                            state.outstanding -= 1;
+                            Some(LossReason::HandoffFailure)
+                        }
+                        false => None,
+                    }
                 }
             }
         };

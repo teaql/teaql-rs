@@ -161,7 +161,12 @@ impl ObjectStorage<'_> {
     fn start(&self, operation: &'static str) -> Receipt {
         let safe = |text: &str| {
             text.chars()
-                .map(|c| if c.is_control() { ' ' } else { c })
+                .map(|c| {
+                    if c.is_control() {
+                        return ' ';
+                    }
+                    c
+                })
                 .collect()
         };
         Receipt {

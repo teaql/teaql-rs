@@ -163,17 +163,20 @@ impl BusinessIdProfile for DailySequenceBusinessIdProfile {
             ));
         }
         let parts = value.split(&definition.separator).collect::<Vec<_>>();
-        let valid = if definition.split_by_date {
-            parts.len() == 3
-                && parts[0] == definition.prefix
-                && parts[1].len() == 8
-                && parts[1].bytes().all(|value| value.is_ascii_digit())
-                && chrono::NaiveDate::parse_from_str(parts[1], "%Y%m%d").is_ok()
-                && valid_sequence(parts[2], definition.preserve_digits)
-        } else {
-            parts.len() == 2
-                && parts[0] == definition.prefix
-                && valid_sequence(parts[1], definition.preserve_digits)
+        let valid = match definition.split_by_date {
+            true => {
+                parts.len() == 3
+                    && parts[0] == definition.prefix
+                    && parts[1].len() == 8
+                    && parts[1].bytes().all(|value| value.is_ascii_digit())
+                    && chrono::NaiveDate::parse_from_str(parts[1], "%Y%m%d").is_ok()
+                    && valid_sequence(parts[2], definition.preserve_digits)
+            }
+            false => {
+                parts.len() == 2
+                    && parts[0] == definition.prefix
+                    && valid_sequence(parts[1], definition.preserve_digits)
+            }
         };
         if !valid {
             return Err(BusinessIdError::new(
@@ -516,8 +519,8 @@ impl BusinessIdService {
         aggregate_type: &str,
         slot: &mut S,
     ) -> Result<BusinessIdValue, BusinessIdError> {
-        let profile: Box<dyn BusinessIdProfile> =
-            if definition.profile == DEFAULT_BUSINESS_ID_PROFILE {
+        let profile: Box<dyn BusinessIdProfile> = match definition.profile.as_str() {
+            DEFAULT_BUSINESS_ID_PROFILE => {
                 let provider = self.key_provider.as_ref().ok_or_else(|| {
                     BusinessIdError::new(
                         BusinessIdErrorCode::KeyNotFound,
@@ -527,14 +530,15 @@ impl BusinessIdService {
                 Box::new(PermutedDailyBusinessIdProfile::new(
                     provider.current_key(context, definition)?,
                 ))
-            } else if definition.profile == LEGACY_DAILY_SEQUENCE_PROFILE {
-                Box::new(DailySequenceBusinessIdProfile)
-            } else {
+            }
+            LEGACY_DAILY_SEQUENCE_PROFILE => Box::new(DailySequenceBusinessIdProfile),
+            _ => {
                 return Err(BusinessIdError::new(
                     BusinessIdErrorCode::InvalidDefinition,
                     format!("unsupported business ID profile {}", definition.profile),
                 ));
-            };
+            }
+        };
         if let Some(current) = slot.current_business_id().filter(|value| !value.is_empty()) {
             return profile.validate(definition, current);
         }

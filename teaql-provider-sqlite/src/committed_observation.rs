@@ -152,21 +152,24 @@ impl SqliteMutationExecutor {
         let result = (|| {
             let db = self.lock()?;
             let row:Option<(i64,String,String,String,String)>=db.query_row("SELECT attempts,model_hash,identity_fingerprint,payload_fingerprint,last_outcome FROM teaql_event_delivery_journal WHERE source_runtime_id=?1 AND target_id=?2 AND kind=?3 AND source_sequence=?4",params![source,target,kind,n],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?;
-            let ordinal = if let Some((previous, m, id, hash, outcome)) = row {
-                if previous < 1
-                    || m != model
-                    || id != fingerprint(identity)
-                    || hash != payload
-                    || outcome == "ACKNOWLEDGED"
-                {
-                    return Err(CommittedEventError::CursorConflict);
+            let ordinal = match row {
+                Some((previous, m, id, hash, outcome)) => {
+                    if previous < 1
+                        || m != model
+                        || id != fingerprint(identity)
+                        || hash != payload
+                        || outcome == "ACKNOWLEDGED"
+                    {
+                        return Err(CommittedEventError::CursorConflict);
+                    }
+                    let next = previous.checked_add(1).ok_or_else(unavailable)?;
+                    if db.execute("UPDATE teaql_event_delivery_journal SET attempts=?1,last_outcome='STARTED',last_reason='NONE' WHERE source_runtime_id=?2 AND target_id=?3 AND kind=?4 AND source_sequence=?5 AND attempts=?6",params![next,source,target,kind,n,previous])?!=1{return Err(CommittedEventError::CursorConflict);}
+                    next
                 }
-                let next = previous.checked_add(1).ok_or_else(unavailable)?;
-                if db.execute("UPDATE teaql_event_delivery_journal SET attempts=?1,last_outcome='STARTED',last_reason='NONE' WHERE source_runtime_id=?2 AND target_id=?3 AND kind=?4 AND source_sequence=?5 AND attempts=?6",params![next,source,target,kind,n,previous])?!=1{return Err(CommittedEventError::CursorConflict);}
-                next
-            } else {
-                db.execute("INSERT INTO teaql_event_delivery_journal VALUES(?1,?2,?3,?4,?5,?6,?7,1,0,0,0,'STARTED','NONE','NONE')",params![source,target,kind,n,model,fingerprint(identity),payload])?;
-                1
+                _ => {
+                    db.execute("INSERT INTO teaql_event_delivery_journal VALUES(?1,?2,?3,?4,?5,?6,?7,1,0,0,0,'STARTED','NONE','NONE')",params![source,target,kind,n,model,fingerprint(identity),payload])?;
+                    1
+                }
             };
             Ok(Attempt {
                 kind,

@@ -21,12 +21,15 @@ pub fn expand_teaql_entity_attribute(mut input: ItemStruct) -> proc_macro2::Toke
         return quote! { #(#errors)* };
     }
     let _entity_name = attrs.entity_name;
-    let Fields::Named(fields) = &mut input.fields else {
-        return syn::Error::new(
-            struct_name.span(),
-            "teaql_entity only supports structs with named fields",
-        )
-        .to_compile_error();
+    let fields = match &mut input.fields {
+        Fields::Named(fields) => fields,
+        _ => {
+            return syn::Error::new(
+                struct_name.span(),
+                "teaql_entity only supports structs with named fields",
+            )
+            .to_compile_error();
+        }
     };
     if fields.named.iter().any(|field| {
         field
@@ -46,12 +49,15 @@ pub fn expand_teaql_entity_attribute(mut input: ItemStruct) -> proc_macro2::Toke
             .then(|| field.ident.clone())
             .flatten()
     });
-    let Some(id_field) = id_field else {
-        return syn::Error::new(
-            struct_name.span(),
-            "teaql_entity requires one #[teaql(id)] field",
-        )
-        .to_compile_error();
+    let id_field = match id_field {
+        Some(id_field) => id_field,
+        _ => {
+            return syn::Error::new(
+                struct_name.span(),
+                "teaql_entity requires one #[teaql(id)] field",
+            )
+            .to_compile_error();
+        }
     };
     fields.named.push(parse_quote! {
         #[teaql(skip)]
@@ -155,15 +161,14 @@ pub fn expand_teaql_entity(input: DeriveInput) -> proc_macro2::TokenStream {
         .unwrap_or_default();
 
     let audit_mask_fields = attrs.audit_mask_fields;
-    let audit_mask_fields_token = if attrs.audit_mask_fields_declared {
-        {
+    let audit_mask_fields_token = match attrs.audit_mask_fields_declared {
+        true => {
             let fields = audit_mask_fields.iter().map(|f| quote! { #f.to_owned() });
             quote! {
                 descriptor = descriptor.audit_mask_fields(vec![#(#fields),*]);
             }
         }
-    } else {
-        Default::default()
+        false => Default::default(),
     };
 
     let audit_value_max_len = attrs.audit_value_max_len;
@@ -325,10 +330,9 @@ pub fn expand_teaql_entity(input: DeriveInput) -> proc_macro2::TokenStream {
             });
             let from_relation = from_relation_value_tokens(&field.ty, &field_name, &entity_name);
             let into_relation = into_relation_value_tokens(&field.ty, quote! { self.#field_ident });
-            let loaded = if has_load_state_field {
-                quote! { self.__load_state.is_loaded(#field_name) }
-            } else {
-                quote! { false }
+            let loaded = match has_load_state_field {
+                true => quote! { self.__load_state.is_loaded(#field_name) },
+                false => quote! { false },
             };
             let json_relation =
                 into_relation_json_value_tokens(&field.ty, quote! { self.#field_ident }, loaded);
@@ -382,13 +386,9 @@ pub fn expand_teaql_entity(input: DeriveInput) -> proc_macro2::TokenStream {
             .context_root
             .map(|value| quote! { .context_root(#value) });
 
-        let nullable_tokens = if !nullable {
-            quote! { .not_null() }
-        } else {
-            Default::default()
-        };
-        let id_tokens = if id {
-            {
+        let nullable_tokens = (!nullable).then(|| quote! { .not_null() });
+        let id_tokens = match id {
+            true => {
                 id_field_ident = Some(field_ident.clone());
                 id_impl = Some(identifiable_value_tokens(
                     &field.ty,
@@ -396,16 +396,14 @@ pub fn expand_teaql_entity(input: DeriveInput) -> proc_macro2::TokenStream {
                 ));
                 quote! { .id() }
             }
-        } else {
-            Default::default()
+            false => Default::default(),
         };
-        let version_tokens = if version {
-            {
+        let version_tokens = match version {
+            true => {
                 version_impl = Some(quote! { self.#field_ident });
                 quote! { .version() }
             }
-        } else {
-            Default::default()
+            false => Default::default(),
         };
 
         if parsed.boxed_relations {
@@ -419,10 +417,9 @@ pub fn expand_teaql_entity(input: DeriveInput) -> proc_macro2::TokenStream {
             into_record_fields.push(quote! {
                 ::teaql_core::TeaqlBoxedRelations::inject_into_values(self.#field_ident, &mut record);
             });
-            let loaded = if has_load_state_field {
-                quote! { Some(&self.__load_state) }
-            } else {
-                quote! { None }
+            let loaded = match has_load_state_field {
+                true => quote! { Some(&self.__load_state) },
+                false => quote! { None },
             };
             into_json_fields.push(quote! {
                 ::teaql_core::TeaqlBoxedRelations::inject_into_json_values(self.#field_ident, &mut record, #loaded);
@@ -430,10 +427,9 @@ pub fn expand_teaql_entity(input: DeriveInput) -> proc_macro2::TokenStream {
             continue;
         }
 
-        mutation_capacity.push(if indexed_layout && has_load_state_field {
-            quote! { usize::from(self.__load_state.is_loaded(#field_name)) }
-        } else {
-            quote! { 1usize }
+        mutation_capacity.push(match indexed_layout && has_load_state_field {
+            true => quote! { usize::from(self.__load_state.is_loaded(#field_name)) },
+            false => quote! { 1usize },
         });
         property_member_names.push(field_name.clone());
         if context_root.is_some() {
@@ -475,31 +471,38 @@ pub fn expand_teaql_entity(input: DeriveInput) -> proc_macro2::TokenStream {
             #field_name => #value_slot = Some(value),
         });
         if indexed_layout && column_name != field_name {
-            if forward_relation_names.contains(&column_name) {
-                let alias_kind = format_ident!("__teaql_alias_kind_{}", field_ident);
-                record_value_slots.push(quote! { let mut #alias_kind: Option<bool> = None; });
-                record_value_match_arms.push(quote! {
+            match forward_relation_names.contains(&column_name) {
+                true => {
+                    let alias_kind = format_ident!("__teaql_alias_kind_{}", field_ident);
+                    record_value_slots.push(quote! { let mut #alias_kind: Option<bool> = None; });
+                    record_value_match_arms.push(quote! {
                     #column_name => {
-                        if let ::teaql_core::Value::Object(object) = value {
-                            #value_slot = object.get("id");
-                            if #value_slot.is_none() {
-                                return Err(::teaql_core::EntityError::new(#entity_name, concat!("missing reference id: ", #column_name)));
+                        match value {
+                            ::teaql_core::Value::Object(object) => {
+                                #value_slot = object.get("id");
+                                if #value_slot.is_none() {
+                                    return Err(::teaql_core::EntityError::new(#entity_name, concat!("missing reference id: ", #column_name)));
+                                }
+                                #alias_kind = Some(true);
                             }
-                            #alias_kind = Some(true);
-                        } else {
-                            #value_slot = Some(value);
-                            #alias_kind = Some(false);
+                            _ => {
+                                #value_slot = Some(value);
+                                #alias_kind = Some(false);
+                            }
                         }
                     },
                 });
-                alias_state_tokens.push(quote! {
+                    alias_state_tokens.push(quote! {
                     if let Some(details) = #alias_kind {
                         if !details && !record.is_loaded_relation(#column_name) { entity.__load_state.mark_unloaded(#column_name).expect("known relation alias"); }
                         entity.__load_state.mark_loaded(#field_name).expect("known native FK field");
                     }
                 });
-            } else {
-                record_value_match_arms.push(quote! { #column_name => #value_slot = Some(value), });
+                }
+                false => {
+                    record_value_match_arms
+                        .push(quote! { #column_name => #value_slot = Some(value), });
+                }
             }
         }
         let from_value = from_record_value_tokens_with_lookup(
@@ -512,34 +515,41 @@ pub fn expand_teaql_entity(input: DeriveInput) -> proc_macro2::TokenStream {
         from_record_fields.push(quote! {
             #field_ident: #from_value
         });
-        into_record_fields.push(if indexed_layout && has_load_state_field {
-            quote! {
-                if self.__load_state.is_loaded(#field_name) {
-                    record.insert(#field_name.to_owned(), #into_value);
+        into_record_fields.push(match indexed_layout && has_load_state_field {
+            true => {
+                quote! {
+                    if self.__load_state.is_loaded(#field_name) {
+                        record.insert(#field_name.to_owned(), #into_value);
+                    }
                 }
             }
-        } else {
-            quote! { record.insert(#field_name.to_owned(), #into_value); }
+            false => {
+                quote! { record.insert(#field_name.to_owned(), #into_value); }
+            }
         });
         // Presentation obeys every supported availability carrier, including
         // older SharedColumns/Partial entities. Save-value compatibility is a
         // separate contract and must not decide which fields appear in JSON.
-        into_json_fields.push(if has_load_state_field {
-            quote! {
-                if self.__load_state.is_loaded(#field_name) {
-                    record.insert(#field_name.to_owned(), #into_value);
+        into_json_fields.push(match has_load_state_field {
+            true => {
+                quote! {
+                    if self.__load_state.is_loaded(#field_name) {
+                        record.insert(#field_name.to_owned(), #into_value);
+                    }
                 }
             }
-        } else {
-            into_record_fields.last().unwrap().clone()
+            false => into_record_fields.last().unwrap().clone(),
         });
         let slot_const = format_ident!("__TEAQL_SLOT_{}", field_ident);
-        *into_record_fields.last_mut().unwrap() = if indexed_layout && has_load_state_field {
-            quote! { if self.__load_state.is_loaded(#field_name) {
-                record.insert_slot(<Self as ::teaql_core::TeaqlEntity>::symbols().unwrap(), Self::#slot_const, #into_value);
-            } }
-        } else {
-            quote! { record.insert_slot(<Self as ::teaql_core::TeaqlEntity>::symbols().unwrap(), Self::#slot_const, #into_value); }
+        *into_record_fields.last_mut().unwrap() = match indexed_layout && has_load_state_field {
+            true => {
+                quote! { if self.__load_state.is_loaded(#field_name) {
+                    record.insert_slot(<Self as ::teaql_core::TeaqlEntity>::symbols().unwrap(), Self::#slot_const, #into_value);
+                } }
+            }
+            false => {
+                quote! { record.insert_slot(<Self as ::teaql_core::TeaqlEntity>::symbols().unwrap(), Self::#slot_const, #into_value); }
+            }
         };
     }
     let mut symbol_fields = property_member_names.clone();
@@ -561,13 +571,12 @@ pub fn expand_teaql_entity(input: DeriveInput) -> proc_macro2::TokenStream {
             quote! { pub const #ident: ::teaql_core::FieldSlot = ::teaql_core::FieldSlot(#index); }
         })
         .collect();
-    let (symbol_model, default_model) = if let Some(model) = attrs.symbol_model {
-        (quote! { &#model }, quote! {})
-    } else {
-        (
+    let (symbol_model, default_model) = match attrs.symbol_model {
+        Some(model) => (quote! { &#model }, quote! {}),
+        _ => (
             quote! { &MODEL },
             quote! { static MODEL: ::teaql_core::ModelSymbols = ::teaql_core::ModelSymbols { entities: &[#entity_name] }; },
-        )
+        ),
     };
     let mut symbol_relations = materialized_relation_names.clone();
     symbol_relations.sort();
@@ -604,129 +613,151 @@ pub fn expand_teaql_entity(input: DeriveInput) -> proc_macro2::TokenStream {
 
     // Only runtime-owned indexed carriers can borrow the immutable identity graph.
     // No Clone bound on entities and no per-row serialization sidecar are needed.
-    let borrowed_json_impl = if indexed_layout
-        && has_load_state_field
-        && let Some(state_ident) = &runtime_state_field_ident
-    {
-        let mut values = Vec::new();
-        let mut relations = Vec::new();
-        for field in &named_fields {
-            let ident = field.ident.as_ref().expect("named field");
-            let parsed = parse_field_attrs(&field.attrs);
-            let name = ident.to_string();
-            if parsed.skip {
-                continue;
-            }
-            if parsed.boxed_relations {
-                // Preserve the consuming SPI until this carrier supports borrowing.
-                values.push(quote! { return None; });
-                continue;
-            }
-            if parsed.dynamic {
-                values.push(quote! {
+    let borrowed_json_impl = match (
+        indexed_layout && has_load_state_field,
+        &runtime_state_field_ident,
+    ) {
+        (true, Some(state_ident)) => {
+            let mut values = Vec::new();
+            let mut relations = Vec::new();
+            for field in &named_fields {
+                let ident = field.ident.as_ref().expect("named field");
+                let parsed = parse_field_attrs(&field.attrs);
+                let name = ident.to_string();
+                if parsed.skip {
+                    continue;
+                }
+                if parsed.boxed_relations {
+                    // Preserve the consuming SPI until this carrier supports borrowing.
+                    values.push(quote! { return None; });
+                    continue;
+                }
+                if parsed.dynamic {
+                    values.push(quote! {
                     if expand {
                         for (key, value) in &self.#ident {
-                            let name = if traversal.is_strict_wire() && !key.starts_with(['_', '#']) {
-                                let name = format!("_{key}");
-                                if self.#ident.contains_key(&name)
-                                    || matches!(name.as_str(), "_comment" | "_dirty_fields" | "_original_values" | "_is_new" | "_is_deleted")
-                                {
-                                    traversal.reject_dynamic_property_collision();
-                                    return None;
+                            let name = match key {
+                                key if traversal.is_strict_wire() && !key.starts_with(['_', '#']) => {
+                                    let name = format!("_{key}");
+                                    if self.#ident.contains_key(&name)
+                                        || matches!(name.as_str(), "_comment" | "_dirty_fields" | "_original_values" | "_is_new" | "_is_deleted")
+                                    {
+                                        traversal.reject_dynamic_property_collision();
+                                        return None;
+                                    }
+                                    name
                                 }
-                                name
-                            } else {
-                                key.clone()
+                                _ => key.clone(),
                             };
                             record.insert(name, value.clone());
                         }
                     }
                 });
-                continue;
-            }
-            if let Some(relation) = parsed.relation {
-                let Some(inner) = option_inner_type(&field.ty) else {
-                    values.push(quote! { return None; });
                     continue;
-                };
-                let target = box_inner_type(inner).unwrap_or(inner);
-                let local_key = relation.local_key.unwrap_or_else(|| "id".to_owned());
-                let local = named_fields.iter().find(|candidate| {
-                    candidate
-                        .ident
-                        .as_ref()
-                        .is_some_and(|key| key == local_key.as_str())
-                        || parse_field_attrs(&candidate.attrs).column.as_deref() == Some(&local_key)
-                });
-                let null_value = if let Some(local) = local {
-                    let local_ident = local.ident.as_ref().unwrap();
-                    let value =
-                        into_record_value_tokens(&local.ty, quote! { self.#local_ident.clone() });
-                    quote! {{ let value: ::teaql_core::Value = #value; matches!(value, ::teaql_core::Value::Null) }}
-                } else {
-                    quote! { false }
-                };
-                let resolve = if let Some(local) = local {
-                    let local_ident = local.ident.as_ref().unwrap();
-                    let id =
-                        into_record_value_tokens(&local.ty, quote! { self.#local_ident.clone() });
-                    quote! {{
-                        let id: ::teaql_core::Value = #id;
-                        id.try_u64().and_then(|id| self.#state_ident.resolve_entity::<#target>(id))
-                    }}
-                } else {
-                    quote! { None::<&#target> }
-                };
-                let resolve = if let Some(id_ident) = &id_field_ident {
-                    quote! {
-                        match self.#state_ident.resolve_relation_option::<#target>(#entity_name, self.#id_ident, #name) {
-                            Some(edge) => edge.as_ref(),
-                            None => #resolve,
+                }
+                if let Some(relation) = parsed.relation {
+                    let inner = match option_inner_type(&field.ty) {
+                        Some(inner) => inner,
+                        _ => {
+                            values.push(quote! { return None; });
+                            continue;
                         }
-                    }
-                } else {
-                    resolve
-                };
-                let embedded = if box_inner_type(inner).is_some() {
-                    quote! { self.#ident.as_deref() }
-                } else {
-                    quote! { self.#ident.as_ref() }
-                };
-                relations.push(quote! {
-                    if let Some(entity) = #embedded {
-                        record.insert(#name.to_owned(), ::teaql_core::Value::Object(traversal.child_values(#name, None, entity)?));
-                    } else if self.__load_state.is_loaded(#name) {
-                        if let Some(entity) = #resolve {
+                    };
+                    let target = box_inner_type(inner).unwrap_or(inner);
+                    let local_key = relation.local_key.unwrap_or_else(|| "id".to_owned());
+                    let local = named_fields.iter().find(|candidate| {
+                        candidate
+                            .ident
+                            .as_ref()
+                            .is_some_and(|key| key == local_key.as_str())
+                            || parse_field_attrs(&candidate.attrs).column.as_deref()
+                                == Some(&local_key)
+                    });
+                    let null_value = match local {
+                        Some(local) => {
+                            let local_ident = local.ident.as_ref().unwrap();
+                            let value = into_record_value_tokens(
+                                &local.ty,
+                                quote! { self.#local_ident.clone() },
+                            );
+                            quote! {{ let value: ::teaql_core::Value = #value; matches!(value, ::teaql_core::Value::Null) }}
+                        }
+                        _ => quote! { false },
+                    };
+                    let resolve = match local {
+                        Some(local) => {
+                            let local_ident = local.ident.as_ref().unwrap();
+                            let id = into_record_value_tokens(
+                                &local.ty,
+                                quote! { self.#local_ident.clone() },
+                            );
+                            quote! {{
+                                let id: ::teaql_core::Value = #id;
+                                id.try_u64().and_then(|id| self.#state_ident.resolve_entity::<#target>(id))
+                            }}
+                        }
+                        _ => quote! { None::<&#target> },
+                    };
+                    let resolve = match &id_field_ident {
+                        Some(id_ident) => quote! {
+                            match self.#state_ident.resolve_relation_option::<#target>(#entity_name, self.#id_ident, #name) {
+                                Some(edge) => edge.as_ref(),
+                                None => #resolve,
+                            }
+                        },
+                        _ => resolve,
+                    };
+                    let embedded = match &box_inner_type(inner) {
+                        Some(_) => quote! { self.#ident.as_deref() },
+                        _ => quote! { self.#ident.as_ref() },
+                    };
+                    relations.push(quote! {
+                    match #embedded {
+                        Some(entity) => {
                             record.insert(#name.to_owned(), ::teaql_core::Value::Object(traversal.child_values(#name, None, entity)?));
-                        } else if #null_value {
-                            record.insert(#name.to_owned(), ::teaql_core::Value::Null);
                         }
-                        // A missing filtered target is NotLoaded, not a synthetic NULL.
+                        None if self.__load_state.is_loaded(#name) => {
+                            match #resolve {
+                                Some(entity) => {
+                                    record.insert(#name.to_owned(), ::teaql_core::Value::Object(traversal.child_values(#name, None, entity)?));
+                                }
+                                None if #null_value => {
+                                    record.insert(#name.to_owned(), ::teaql_core::Value::Null);
+                                }
+                                // A filtered target remains NotLoaded.
+                                _ => {}
+                            }
+                        }
+                        _ => {}
                     }
                 });
-                continue;
-            }
-            let value = into_record_value_tokens(&field.ty, quote! { self.#ident.clone() });
-            let identity = parsed.id || parsed.version;
-            values.push(quote! {
+                    continue;
+                }
+                let value = into_record_value_tokens(&field.ty, quote! { self.#ident.clone() });
+                let identity = parsed.id || parsed.version;
+                values.push(quote! {
                 if (expand || #identity) && self.__load_state.is_loaded(#name) { record.insert(#name.to_owned(), #value); }
             });
-        }
-        if let Some(id_ident) = &id_field_ident {
-            for relation in &attrs.reverse_relations {
-                let Some(target) = &relation.json_type else {
-                    continue;
-                };
-                let name = &relation.name;
-                if relation.many {
-                    relations.push(quote! {
+            }
+            if let Some(id_ident) = &id_field_ident {
+                for relation in &attrs.reverse_relations {
+                    let target = match &relation.json_type {
+                        Some(target) => target,
+                        _ => {
+                            continue;
+                        }
+                    };
+                    let name = &relation.name;
+                    if relation.many {
+                        relations.push(quote! {
                         if self.__load_state.is_loaded(#name) && let Some(list) = self.#state_ident.resolve_relation_list::<#target>(#entity_name, self.#id_ident, #name) {
                             let mut items = Vec::with_capacity(list.len());
                             for (index, entity) in list.data.iter().enumerate() { items.push(::teaql_core::Value::Object(traversal.child_values(#name, Some(index), entity)?)); }
                             record.insert(#name.to_owned(), ::teaql_core::Value::List(items));
                         }
                     });
-                } else {
+                        continue;
+                    }
                     relations.push(quote! {
                         if self.__load_state.is_loaded(#name) && let Some(edge) = self.#state_ident.resolve_relation_option::<#target>(#entity_name, self.#id_ident, #name) {
                             let value = match edge {
@@ -738,35 +769,34 @@ pub fn expand_teaql_entity(input: DeriveInput) -> proc_macro2::TokenStream {
                     });
                 }
             }
-        }
-        quote! {
-            fn borrowed_json(&self, traversal: &mut ::teaql_core::EntityJsonTraversal) -> Option<::teaql_core::serde_json::Value> {
-                <Self as ::teaql_core::Entity>::borrowed_json_values(self, traversal)
-                    .map(|record| ::teaql_core::record_to_json_value(&record))
-            }
+            quote! {
+                fn borrowed_json(&self, traversal: &mut ::teaql_core::EntityJsonTraversal) -> Option<::teaql_core::serde_json::Value> {
+                    <Self as ::teaql_core::Entity>::borrowed_json_values(self, traversal)
+                        .map(|record| ::teaql_core::record_to_json_value(&record))
+                }
 
-            fn borrowed_json_values(&self, traversal: &mut ::teaql_core::EntityJsonTraversal) -> Option<::std::collections::BTreeMap<String, ::teaql_core::Value>> {
-                let expand = traversal.enter(#entity_name, self as *const Self as usize);
-                let result = (|| {
-                    if traversal.failure().is_some() { return None; }
-                    let mut record = ::std::collections::BTreeMap::new();
-                    #(#values)*
-                    if expand && let Some(name) = self.#state_ident.loaded_runtime_type(#entity_name) {
-                        record.insert("_type_".into(), ::teaql_core::Value::from(name));
-                    }
-                    if expand { #(#relations)* }
-                    for key in ["_comment", "_dirty_fields", "_original_values", "_is_new", "_is_deleted"] { record.remove(key); }
-                    if expand && let Some(fields) = ::teaql_core::Entity::dynamic_field_values(self) {
-                        record.extend(fields.values().iter().map(|(code, value)| (format!("#{code}"), value.clone())));
-                    }
-                    Some(record)
-                })();
-                traversal.leave();
-                result
+                fn borrowed_json_values(&self, traversal: &mut ::teaql_core::EntityJsonTraversal) -> Option<::std::collections::BTreeMap<String, ::teaql_core::Value>> {
+                    let expand = traversal.enter(#entity_name, self as *const Self as usize);
+                    let result = (|| {
+                        if traversal.failure().is_some() { return None; }
+                        let mut record = ::std::collections::BTreeMap::new();
+                        #(#values)*
+                        if expand && let Some(name) = self.#state_ident.loaded_runtime_type(#entity_name) {
+                            record.insert("_type_".into(), ::teaql_core::Value::from(name));
+                        }
+                        if expand { #(#relations)* }
+                        for key in ["_comment", "_dirty_fields", "_original_values", "_is_new", "_is_deleted"] { record.remove(key); }
+                        if expand && let Some(fields) = ::teaql_core::Entity::dynamic_field_values(self) {
+                            record.extend(fields.values().iter().map(|(code, value)| (format!("#{code}"), value.clone())));
+                        }
+                        Some(record)
+                    })();
+                    traversal.leave();
+                    result
+                }
             }
         }
-    } else {
-        Default::default()
+        _ => Default::default(),
     };
 
     let versioned_impl_tokens = version_impl.map(|version| {
@@ -779,8 +809,8 @@ pub fn expand_teaql_entity(input: DeriveInput) -> proc_macro2::TokenStream {
         }
     });
 
-    let ledger_entity_impl_tokens = if let Some(state_ident) = &runtime_state_field_ident {
-        {
+    let ledger_entity_impl_tokens = match &runtime_state_field_ident {
+        Some(state_ident) => {
             quote! {
                 impl ::teaql_runtime::LedgerEntity for #struct_name {
                     fn entity_runtime_state(&self) -> Option<::teaql_runtime::EntityRuntimeState> {
@@ -789,8 +819,7 @@ pub fn expand_teaql_entity(input: DeriveInput) -> proc_macro2::TokenStream {
                 }
             }
         }
-    } else {
-        Default::default()
+        _ => Default::default(),
     };
 
     // Generate dirty_fields() when the attribute macro injected EntityRuntimeState.
@@ -830,26 +859,26 @@ pub fn expand_teaql_entity(input: DeriveInput) -> proc_macro2::TokenStream {
             _ => (quote! {}, quote! {}),
         };
 
-    let set_original_compact_impl = if let Some(state_ident) = &runtime_state_field_ident {
-        if indexed_layout && has_load_state_field {
-            quote! {
-                let snapshot_type = match &entity.__load_state {
-                    ::teaql_core::eval::LoadState::Indexed(snapshot) => snapshot.layout().shared_entity_name(),
-                    _ => unreachable!("indexed hydration installs the generated layout"),
-                };
-                entity.#state_ident.set_original_compact_row(snapshot_type, record);
+    let set_original_compact_impl = match &runtime_state_field_ident {
+        Some(state_ident) => match indexed_layout && has_load_state_field {
+            true => {
+                quote! {
+                    let snapshot_type = match &entity.__load_state {
+                        ::teaql_core::eval::LoadState::Indexed(snapshot) => snapshot.layout().shared_entity_name(),
+                        _ => unreachable!("indexed hydration installs the generated layout"),
+                    };
+                    entity.#state_ident.set_original_compact_row(snapshot_type, record);
+                }
             }
-        } else {
-            quote! { entity.#state_ident.set_original_compact_row(#entity_name, record); }
-        }
-    } else {
-        Default::default()
+            false => {
+                quote! { entity.#state_ident.set_original_compact_row(#entity_name, record); }
+            }
+        },
+        _ => Default::default(),
     };
 
-    let root_methods_impl = if let (Some(state_ident), Some(id_ident)) =
-        (&runtime_state_field_ident, &id_field_ident)
-    {
-        {
+    let root_methods_impl = match (&runtime_state_field_ident, &id_field_ident) {
+        (Some(state_ident), Some(id_ident)) => {
             quote! {
                 fn get_comment(&self) -> Option<String> {
                     let key = ::teaql_runtime::EntityKey::for_type::<Self>( self.#id_ident);
@@ -870,77 +899,83 @@ pub fn expand_teaql_entity(input: DeriveInput) -> proc_macro2::TokenStream {
                 }
             }
         }
-    } else {
-        Default::default()
+        _ => Default::default(),
     };
 
-    let on_loaded_impl = if let Some(state_ident) = &runtime_state_field_ident {
-        quote! {
-            if let Some(root) = context.downcast_ref::<::teaql_runtime::EntityRuntimeState>() {
-                self.#state_ident = self.#state_ident.with_shared_graph(root);
+    let on_loaded_impl = match &runtime_state_field_ident {
+        Some(state_ident) => {
+            quote! {
+                if let Some(root) = context.downcast_ref::<::teaql_runtime::EntityRuntimeState>() {
+                    self.#state_ident = self.#state_ident.with_shared_graph(root);
+                }
             }
         }
-    } else {
-        Default::default()
+        _ => Default::default(),
     };
 
-    let field_layout_impl = if indexed_layout {
-        quote! {
-            fn field_layout() -> Result<Option<::std::sync::Arc<::teaql_core::FieldLayout>>, ::teaql_core::EntityError> {
-                static LAYOUT: ::std::sync::OnceLock<Result<::std::sync::Arc<::teaql_core::FieldLayout>, String>> = ::std::sync::OnceLock::new();
-                LAYOUT.get_or_init(|| ::teaql_core::FieldLayout::from_generated(
-                    #entity_name, Self::__TEAQL_FIELD_LAYOUT_REVISION,
-                    Self::__TEAQL_FIXED_FIELD_INDEXES, Self::__TEAQL_FIXED_FIELD_MAPPINGS,
-                    &[#(#materialized_relation_names),*], &[#(#property_member_names),*],
-                )).clone().map(Some).map_err(|message| ::teaql_core::EntityError::new(#entity_name, message))
+    let field_layout_impl = match indexed_layout {
+        true => {
+            quote! {
+                fn field_layout() -> Result<Option<::std::sync::Arc<::teaql_core::FieldLayout>>, ::teaql_core::EntityError> {
+                    static LAYOUT: ::std::sync::OnceLock<Result<::std::sync::Arc<::teaql_core::FieldLayout>, String>> = ::std::sync::OnceLock::new();
+                    LAYOUT.get_or_init(|| ::teaql_core::FieldLayout::from_generated(
+                        #entity_name, Self::__TEAQL_FIELD_LAYOUT_REVISION,
+                        Self::__TEAQL_FIXED_FIELD_INDEXES, Self::__TEAQL_FIXED_FIELD_MAPPINGS,
+                        &[#(#materialized_relation_names),*], &[#(#property_member_names),*],
+                    )).clone().map(Some).map_err(|message| ::teaql_core::EntityError::new(#entity_name, message))
+                }
             }
         }
-    } else {
-        Default::default()
+        false => Default::default(),
     };
 
-    let validate_layout = if indexed_layout {
-        quote! { <Self as ::teaql_core::TeaqlEntity>::field_layout().expect("invalid generated field layout"); }
-    } else {
-        Default::default()
+    let validate_layout = match indexed_layout {
+        true => {
+            quote! { <Self as ::teaql_core::TeaqlEntity>::field_layout().expect("invalid generated field layout"); }
+        }
+        false => Default::default(),
     };
 
-    let set_load_state_impl = if has_load_state_field && indexed_layout {
-        quote! {
-            entity.__load_state = record.indexed_load_state(
-                <Self as ::teaql_core::TeaqlEntity>::field_layout()?.expect("indexed entity layout"));
+    let set_load_state_impl = match (has_load_state_field, indexed_layout) {
+        (true, true) => {
+            quote! {
+                entity.__load_state = record.indexed_load_state(
+                    <Self as ::teaql_core::TeaqlEntity>::field_layout()?.expect("indexed entity layout"));
+            }
         }
-    } else if has_load_state_field {
-        quote! {
-            entity.__load_state =
-                ::teaql_core::eval::LoadState::SharedColumns(record.shared_columns());
+        (true, false) => {
+            quote! {
+                entity.__load_state =
+                    ::teaql_core::eval::LoadState::SharedColumns(record.shared_columns());
+            }
         }
-    } else {
-        Default::default()
+        _ => Default::default(),
     };
 
-    let checker_load_state_impl = if has_load_state_field && indexed_layout {
-        quote! {
-            fn is_field_loaded(&self, field: &str) -> bool { self.__load_state.is_loaded(field) }
-            fn set_checker_loaded_fields(&mut self, fields: ::std::collections::BTreeSet<String>) {
-                let layout = <Self as ::teaql_core::TeaqlEntity>::field_layout()
-                    .expect("validated generated field layout").expect("indexed entity layout");
-                self.__load_state = ::teaql_core::eval::LoadState::Indexed(
-                    ::teaql_core::LoadedSnapshot::projection(layout, fields.iter().map(String::as_str)).into_shared());
+    let checker_load_state_impl = match (has_load_state_field, indexed_layout) {
+        (true, true) => {
+            quote! {
+                fn is_field_loaded(&self, field: &str) -> bool { self.__load_state.is_loaded(field) }
+                fn set_checker_loaded_fields(&mut self, fields: ::std::collections::BTreeSet<String>) {
+                    let layout = <Self as ::teaql_core::TeaqlEntity>::field_layout()
+                        .expect("validated generated field layout").expect("indexed entity layout");
+                    self.__load_state = ::teaql_core::eval::LoadState::Indexed(
+                        ::teaql_core::LoadedSnapshot::projection(layout, fields.iter().map(String::as_str)).into_shared());
+                }
             }
         }
-    } else if has_load_state_field {
-        quote! {
-            fn is_field_loaded(&self, field: &str) -> bool {
-                self.__load_state.is_loaded(field)
-            }
+        (true, false) => {
+            quote! {
+                fn is_field_loaded(&self, field: &str) -> bool {
+                    self.__load_state.is_loaded(field)
+                }
 
-            fn set_checker_loaded_fields(&mut self, fields: ::std::collections::BTreeSet<String>) {
-                self.__load_state = ::teaql_core::eval::LoadState::Partial(fields.into_iter().collect());
+                fn set_checker_loaded_fields(&mut self, fields: ::std::collections::BTreeSet<String>) {
+                    self.__load_state = ::teaql_core::eval::LoadState::Partial(fields.into_iter().collect());
+                }
             }
         }
-    } else {
-        Default::default()
+        _ => Default::default(),
     };
 
     let checker_dirty_state_impl = match (&runtime_state_field_ident, &id_field_ident) {
@@ -972,9 +1007,10 @@ pub fn expand_teaql_entity(input: DeriveInput) -> proc_macro2::TokenStream {
                 let symbols = <Self as ::teaql_core::TeaqlEntity>::symbols().unwrap();
                 for field in fields {
                     if let Some(value) = values.get(field) {
-                        if let Some(slot) = symbols.slot(field) {
-                            self.#state_ident.set_slot(key.clone(), symbols, slot, value.clone());
-                        } else { self.#state_ident.set(key.clone(), field.clone(), value.clone()); }
+                        match symbols.slot(field) {
+                            Some(slot) => self.#state_ident.set_slot(key.clone(), symbols, slot, value.clone()),
+                            None => self.#state_ident.set(key.clone(), field.clone(), value.clone()),
+                        }
                     }
                 }
             }
@@ -994,107 +1030,108 @@ pub fn expand_teaql_entity(input: DeriveInput) -> proc_macro2::TokenStream {
         _ => Default::default(),
     };
 
-    let dynamic_field_impl = if let Some(state_ident) = &runtime_state_field_ident {
-        let mutate = if has_load_state_field && indexed_layout {
-            id_field_ident.as_ref().map(|id_ident| quote! {
-                fn update_dynamic_field(&mut self, code: &str, value: ::teaql_core::Value) -> Result<(), ::teaql_core::dynamic_fields::DynamicFieldError> {
-                    let state = <Self as ::teaql_core::Entity>::loaded_state_snapshot(self).ok_or_else(|| ::teaql_core::dynamic_fields::DynamicFieldError {
-                        code: "DYNAMIC_FIELD_INDEXED_STATE_MISSING", field: code.to_owned(),
-                    })?;
-                    if <Self as ::teaql_core::TeaqlEntity>::field_layout().ok().flatten().is_none_or(|layout| !::std::sync::Arc::ptr_eq(state.layout(), &layout)) {
-                        return Err(::teaql_core::dynamic_fields::DynamicFieldError { code: "DYNAMIC_FIELD_LAYOUT_MISMATCH", field: code.to_owned() });
+    let dynamic_field_impl = match &runtime_state_field_ident {
+        Some(state_ident) => {
+            let mutate = (has_load_state_field && indexed_layout).then(|| {
+                id_field_ident.as_ref().map(|id_ident| quote! {
+                    fn update_dynamic_field(&mut self, code: &str, value: ::teaql_core::Value) -> Result<(), ::teaql_core::dynamic_fields::DynamicFieldError> {
+                        let state = <Self as ::teaql_core::Entity>::loaded_state_snapshot(self).ok_or_else(|| ::teaql_core::dynamic_fields::DynamicFieldError {
+                            code: "DYNAMIC_FIELD_INDEXED_STATE_MISSING", field: code.to_owned(),
+                        })?;
+                        if <Self as ::teaql_core::TeaqlEntity>::field_layout().ok().flatten().is_none_or(|layout| !::std::sync::Arc::ptr_eq(state.layout(), &layout)) {
+                            return Err(::teaql_core::dynamic_fields::DynamicFieldError { code: "DYNAMIC_FIELD_LAYOUT_MISMATCH", field: code.to_owned() });
+                        }
+                        if self.#state_ident.update_dynamic_field(::teaql_runtime::EntityKey::for_type::<Self>( self.#id_ident), code, value)? {
+                            self.__load_state = ::teaql_core::eval::LoadState::Indexed(::teaql_core::LoadedSnapshot::with_dynamic_fields(
+                                &state, self.#state_ident.loaded_dynamic_fields().expect("validated dynamic definitions")
+                            ).expect("validated dynamic owner and layout"));
+                        }
+                        Ok(())
                     }
-                    if self.#state_ident.update_dynamic_field(::teaql_runtime::EntityKey::for_type::<Self>( self.#id_ident), code, value)? {
-                        self.__load_state = ::teaql_core::eval::LoadState::Indexed(::teaql_core::LoadedSnapshot::with_dynamic_fields(
-                            &state, self.#state_ident.loaded_dynamic_fields().expect("validated dynamic definitions")
-                        ).expect("validated dynamic owner and layout"));
+                    fn delete_dynamic_field(&mut self, code: &str) -> Result<(), ::teaql_core::dynamic_fields::DynamicFieldError> {
+                        let state = <Self as ::teaql_core::Entity>::loaded_state_snapshot(self).ok_or_else(|| ::teaql_core::dynamic_fields::DynamicFieldError {
+                            code: "DYNAMIC_FIELD_INDEXED_STATE_MISSING", field: code.to_owned(),
+                        })?;
+                        if <Self as ::teaql_core::TeaqlEntity>::field_layout().ok().flatten().is_none_or(|layout| !::std::sync::Arc::ptr_eq(state.layout(), &layout)) {
+                            return Err(::teaql_core::dynamic_fields::DynamicFieldError { code: "DYNAMIC_FIELD_LAYOUT_MISMATCH", field: code.to_owned() });
+                        }
+                        if self.#state_ident.delete_dynamic_field(::teaql_runtime::EntityKey::for_type::<Self>( self.#id_ident), code)? {
+                            self.__load_state = ::teaql_core::eval::LoadState::Indexed(::teaql_core::LoadedSnapshot::with_dynamic_fields(
+                                &state, self.#state_ident.loaded_dynamic_fields().expect("validated dynamic definitions")
+                            ).expect("validated dynamic owner and layout"));
+                        }
+                        Ok(())
                     }
-                    Ok(())
+                })
+            }).flatten();
+            let install = match has_load_state_field && indexed_layout {
+                true => {
+                    quote! {
+                        fn supports_dynamic_field_load() -> bool { true }
+                        fn loaded_state_snapshot(&self) -> Option<::std::sync::Arc<::teaql_core::LoadedSnapshot>> {
+                            match &self.__load_state { ::teaql_core::eval::LoadState::Indexed(state) => Some(state.clone()), _ => None }
+                        }
+                        fn install_loaded_state_snapshot(
+                            &mut self,
+                            state: ::std::sync::Arc<::teaql_core::LoadedSnapshot>,
+                        ) -> Result<(), ::teaql_core::EntityError> {
+                            let layout = <Self as ::teaql_core::TeaqlEntity>::field_layout()?.expect("indexed entity layout");
+                            if !::std::sync::Arc::ptr_eq(state.layout(), &layout) {
+                                return Err(::teaql_core::EntityError::new(#entity_name, "incompatible loaded-state owner or layout revision"));
+                            }
+                            self.__load_state = ::teaql_core::eval::LoadState::Indexed(state);
+                            Ok(())
+                        }
+                        fn install_loaded_dynamic_fields(
+                            &mut self,
+                            values: ::teaql_core::dynamic_fields::DynamicFieldValues,
+                            state: ::std::sync::Arc<::teaql_core::LoadedSnapshot>,
+                        ) -> Result<(), ::teaql_core::EntityError> {
+                            let layout = <Self as ::teaql_core::TeaqlEntity>::field_layout()?.expect("indexed entity layout");
+                            if !::std::sync::Arc::ptr_eq(state.layout(), &layout) || values.definitions().owner_type() != #entity_name {
+                                return Err(::teaql_core::EntityError::new(#entity_name, "incompatible dynamic-field owner or loaded layout"));
+                            }
+                            self.#state_ident.install_loaded_dynamic_fields(values);
+                            self.__load_state = ::teaql_core::eval::LoadState::Indexed(state);
+                            Ok(())
+                        }
+                    }
                 }
-                fn delete_dynamic_field(&mut self, code: &str) -> Result<(), ::teaql_core::dynamic_fields::DynamicFieldError> {
-                    let state = <Self as ::teaql_core::Entity>::loaded_state_snapshot(self).ok_or_else(|| ::teaql_core::dynamic_fields::DynamicFieldError {
-                        code: "DYNAMIC_FIELD_INDEXED_STATE_MISSING", field: code.to_owned(),
-                    })?;
-                    if <Self as ::teaql_core::TeaqlEntity>::field_layout().ok().flatten().is_none_or(|layout| !::std::sync::Arc::ptr_eq(state.layout(), &layout)) {
-                        return Err(::teaql_core::dynamic_fields::DynamicFieldError { code: "DYNAMIC_FIELD_LAYOUT_MISMATCH", field: code.to_owned() });
-                    }
-                    if self.#state_ident.delete_dynamic_field(::teaql_runtime::EntityKey::for_type::<Self>( self.#id_ident), code)? {
-                        self.__load_state = ::teaql_core::eval::LoadState::Indexed(::teaql_core::LoadedSnapshot::with_dynamic_fields(
-                            &state, self.#state_ident.loaded_dynamic_fields().expect("validated dynamic definitions")
-                        ).expect("validated dynamic owner and layout"));
-                    }
-                    Ok(())
-                }
-            })
-        } else {
-            None
-        };
-        let install = if has_load_state_field && indexed_layout {
+                false => quote! {},
+            };
             quote! {
-                fn supports_dynamic_field_load() -> bool { true }
-                fn loaded_state_snapshot(&self) -> Option<::std::sync::Arc<::teaql_core::LoadedSnapshot>> {
-                    match &self.__load_state { ::teaql_core::eval::LoadState::Indexed(state) => Some(state.clone()), _ => None }
+                fn __teaql_runtime_state_any(&self) -> Option<&dyn ::std::any::Any> { Some(&self.#state_ident) }
+                fn dynamic_field_values(&self) -> Option<&::teaql_core::dynamic_fields::DynamicFieldValues> {
+                    self.#state_ident.loaded_dynamic_fields()
                 }
-                fn install_loaded_state_snapshot(
-                    &mut self,
-                    state: ::std::sync::Arc<::teaql_core::LoadedSnapshot>,
-                ) -> Result<(), ::teaql_core::EntityError> {
-                    let layout = <Self as ::teaql_core::TeaqlEntity>::field_layout()?.expect("indexed entity layout");
-                    if !::std::sync::Arc::ptr_eq(state.layout(), &layout) {
-                        return Err(::teaql_core::EntityError::new(#entity_name, "incompatible loaded-state owner or layout revision"));
-                    }
-                    self.__load_state = ::teaql_core::eval::LoadState::Indexed(state);
-                    Ok(())
-                }
-                fn install_loaded_dynamic_fields(
-                    &mut self,
-                    values: ::teaql_core::dynamic_fields::DynamicFieldValues,
-                    state: ::std::sync::Arc<::teaql_core::LoadedSnapshot>,
-                ) -> Result<(), ::teaql_core::EntityError> {
-                    let layout = <Self as ::teaql_core::TeaqlEntity>::field_layout()?.expect("indexed entity layout");
-                    if !::std::sync::Arc::ptr_eq(state.layout(), &layout) || values.definitions().owner_type() != #entity_name {
-                        return Err(::teaql_core::EntityError::new(#entity_name, "incompatible dynamic-field owner or loaded layout"));
-                    }
-                    self.#state_ident.install_loaded_dynamic_fields(values);
-                    self.__load_state = ::teaql_core::eval::LoadState::Indexed(state);
-                    Ok(())
-                }
+                fn has_pending_dynamic_mutations(&self) -> bool { self.#state_ident.has_pending_dynamic_mutations() }
+                #install
+                #mutate
             }
-        } else {
-            quote! {}
-        };
-        quote! {
-            fn __teaql_runtime_state_any(&self) -> Option<&dyn ::std::any::Any> { Some(&self.#state_ident) }
-            fn dynamic_field_values(&self) -> Option<&::teaql_core::dynamic_fields::DynamicFieldValues> {
-                self.#state_ident.loaded_dynamic_fields()
-            }
-            fn has_pending_dynamic_mutations(&self) -> bool { self.#state_ident.has_pending_dynamic_mutations() }
-            #install
-            #mutate
         }
-    } else {
-        quote! {}
+        _ => quote! {},
     };
 
-    let unknown_record_field_arm = if indexed_layout {
-        quote! {
-            _ => {
-                // Known native/physical names take the match arms above. Only
-                // an unmatched spelling consults the shared generated table;
-                // never build or clone an alias dictionary per entity row.
-                let known = Self::__TEAQL_FIXED_FIELD_MAPPINGS.iter()
-                    .find(|(canonical, _, column)| *canonical == key.as_str() || *column == key.as_str())
-                    .is_some_and(|(_, member, _)| match *member {
-                        #(#record_member_fallback_arms)*
-                        _ => false,
-                    });
-                if !known {
-                    match key.as_str() { #unknown_record_field_arm }
+    let unknown_record_field_arm = match indexed_layout {
+        true => {
+            quote! {
+                _ => {
+                    // Known native/physical names take the match arms above. Only
+                    // an unmatched spelling consults the shared generated table;
+                    // never build or clone an alias dictionary per entity row.
+                    let known = Self::__TEAQL_FIXED_FIELD_MAPPINGS.iter()
+                        .find(|(canonical, _, column)| *canonical == key.as_str() || *column == key.as_str())
+                        .is_some_and(|(_, member, _)| match *member {
+                            #(#record_member_fallback_arms)*
+                            _ => false,
+                        });
+                    if !known {
+                        match key.as_str() { #unknown_record_field_arm }
+                    }
                 }
             }
         }
-    } else {
-        unknown_record_field_arm
+        false => unknown_record_field_arm,
     };
 
     let install_subtype = runtime_state_field_ident.as_ref().map(|state| quote! {

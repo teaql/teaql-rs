@@ -57,8 +57,11 @@ pub(crate) fn compile_statistical_plan_sql(
     params: &mut SqlBindings,
 ) -> Result<String, SqlCompileError> {
     let invalid = |message: &str| SqlCompileError::InvalidFunctionArguments(message.to_owned());
-    let Some(root) = plan.layers.first() else {
-        return Err(invalid("empty statistical plan"));
+    let root = match plan.layers.first() {
+        Some(root) => root,
+        _ => {
+            return Err(invalid("empty statistical plan"));
+        }
     };
     if plan.dimensions.is_empty() && plan.measures.is_empty() {
         return Err(invalid(
@@ -150,34 +153,34 @@ pub(crate) fn compile_statistical_plan_sql(
             .collect::<Vec<_>>();
         if expressions.is_empty() {
             ctes.push(format!("{} AS ({sql})", q(&format!("__teaql_q{index}"))));
-        } else {
-            let raw = format!("__teaql_raw{index}");
-            ctes.push(format!("{} AS ({sql})", q(&raw)));
-            let mut logical = layer.descriptor.clone();
-            logical.table_name = raw.clone();
-            for property in &mut logical.properties {
-                property.column_name = property.name.clone();
-            }
-            let mut selected = vec!["*".to_owned()];
-            for (measure_index, measure) in expressions {
-                let operand = dialect.compile_statistical_operand(
-                    &logical,
-                    measure.operand.as_ref().unwrap(),
-                    measure.input_type,
-                    params,
-                )?;
-                selected.push(format!(
-                    "{operand} AS {}",
-                    q(&measure_input(plan, measure_index))
-                ));
-            }
-            ctes.push(format!(
-                "{} AS (SELECT {} FROM {})",
-                q(&format!("__teaql_q{index}")),
-                selected.join(", "),
-                q(&raw)
+            continue;
+        }
+        let raw = format!("__teaql_raw{index}");
+        ctes.push(format!("{} AS ({sql})", q(&raw)));
+        let mut logical = layer.descriptor.clone();
+        logical.table_name = raw.clone();
+        for property in &mut logical.properties {
+            property.column_name = property.name.clone();
+        }
+        let mut selected = vec!["*".to_owned()];
+        for (measure_index, measure) in expressions {
+            let operand = dialect.compile_statistical_operand(
+                &logical,
+                measure.operand.as_ref().unwrap(),
+                measure.input_type,
+                params,
+            )?;
+            selected.push(format!(
+                "{operand} AS {}",
+                q(&measure_input(plan, measure_index))
             ));
         }
+        ctes.push(format!(
+            "{} AS (SELECT {} FROM {})",
+            q(&format!("__teaql_q{index}")),
+            selected.join(", "),
+            q(&raw)
+        ));
     }
     let field = |layer: usize, name: &str| -> Result<String, SqlCompileError> {
         let descriptor = &plan
@@ -214,14 +217,13 @@ pub(crate) fn compile_statistical_plan_sql(
         .collect::<Vec<_>>();
     let mut selected = Vec::new();
     for (index, dimension) in plan.dimensions.iter().enumerate() {
-        let input = if dimension.expression.is_some() {
-            format!(
+        let input = match dimension.expression.as_ref() {
+            Some(_) => format!(
                 "{}.{}",
                 q(&format!("l{}", dimension.owner_layer)),
                 q(&computed_input(plan, index))
-            )
-        } else {
-            field(dimension.owner_layer, &dimension.field)?
+            ),
+            None => field(dimension.owner_layer, &dimension.field)?,
         };
         selected.push(format!("{} AS {}", input, dimension_names[index]));
     }
@@ -234,14 +236,13 @@ pub(crate) fn compile_statistical_plan_sql(
     }
     for (index, measure) in plan.measures.iter().enumerate() {
         if !measure.all_rows() {
-            let input = if measure.operand.is_some() {
-                format!(
+            let input = match measure.operand.as_ref() {
+                Some(_) => format!(
                     "{}.{}",
                     q(&format!("l{}", measure.owner_layer)),
                     q(&measure_input(plan, index))
-                )
-            } else {
-                field(measure.owner_layer, measure.input_field.as_deref().unwrap())?
+                ),
+                None => field(measure.owner_layer, measure.input_field.as_deref().unwrap())?,
             };
             selected.push(format!("{} AS {}", input, q(&format!("__teaql_v{index}"))));
         }
@@ -272,32 +273,24 @@ pub(crate) fn compile_statistical_plan_sql(
         q("__teaql_population"),
         q("__teaql_base"),
         q("p"),
-        if eligibility.is_empty() {
-            String::new()
-        } else {
-            format!(" WHERE {}", eligibility.join(" AND "))
+        match eligibility.as_slice() {
+            [] => String::new(),
+            predicates => format!(" WHERE {}", predicates.join(" AND ")),
         }
     ));
     let dimensions = dimension_names.join(", ");
-    let dimension_prefix = if dimensions.is_empty() {
-        String::new()
-    } else {
-        format!("{dimensions}, ")
-    };
-    let group_clause = if dimensions.is_empty() {
-        String::new()
-    } else {
-        format!(" GROUP BY {dimensions}")
-    };
     // A scalar aggregate still returns one row for an empty population.
-    let cells_sql = if dimensions.is_empty() {
-        "SELECT 1 AS __teaql_unit".to_owned()
-    } else {
-        format!(
-            "SELECT DISTINCT {dimensions} FROM {}",
-            q("__teaql_population")
-        )
+    let (dimension_prefix, cells_sql) = match dimensions.as_str() {
+        "" => (String::new(), "SELECT 1 AS __teaql_unit".to_owned()),
+        _ => (
+            format!("{dimensions}, "),
+            format!(
+                "SELECT DISTINCT {dimensions} FROM {}",
+                q("__teaql_population")
+            ),
+        ),
     };
+    let group_clause = group_by_dimensions(&dimensions);
     ctes.push(format!("{} AS ({cells_sql})", q("__teaql_cells")));
     let mut result = dimension_names
         .iter()
@@ -331,22 +324,16 @@ pub(crate) fn compile_statistical_plan_sql(
         ));
         let mut calls = Vec::new();
         for (index, measure) in measures {
-            let operand = if measure.all_rows() {
-                "*".to_owned()
-            } else {
-                q(&format!("__teaql_v{index}"))
-            };
+            let operand = measure_operand(dialect, measure, index);
             let call = measure_call(dialect, &layer.descriptor, measure, &operand)?;
             let label = q(&format!("__teaql_m{index}"));
             calls.push(format!("{call} AS {label}"));
             let value = format!("{}.{}", q(&format!("m{owner}")), label);
-            let value = if matches!(
-                measure.aggregate.function,
-                AggregateFunction::Count | AggregateFunction::CountDistinct
-            ) {
-                format!("COALESCE({value}, 0)")
-            } else {
-                value
+            let value = match measure.aggregate.function {
+                AggregateFunction::Count | AggregateFunction::CountDistinct => {
+                    format!("COALESCE({value}, 0)")
+                }
+                _ => value,
             };
             result.push(format!("{value} AS {label}"));
         }
@@ -356,19 +343,7 @@ pub(crate) fn compile_statistical_plan_sql(
             calls.join(", ")
         ));
         let alias = q(&format!("m{owner}"));
-        let on = if dimension_names.is_empty() {
-            "1 = 1".to_owned()
-        } else {
-            dimension_names
-                .iter()
-                .map(|name| {
-                    let left = format!("{}.{}", q("c"), name);
-                    let right = format!("{alias}.{name}");
-                    format!("({left} = {right} OR ({left} IS NULL AND {right} IS NULL))")
-                })
-                .collect::<Vec<_>>()
-                .join(" AND ")
-        };
+        let on = match_dimensions(dialect, &dimension_names, "c", &format!("m{owner}"));
         result_joins.push_str(&format!(" LEFT JOIN {aggregate_name} AS {alias} ON {on}"));
     }
     let mut sql = format!(
@@ -430,47 +405,37 @@ fn compile_parent_cells(
         .map(|(index, _)| q(&format!("__teaql_d{index}")))
         .collect::<Vec<_>>();
     let dimension_sql = labels.join(", ");
-    let body = if measures.is_empty() {
-        if dimensions.is_empty() {
-            format!("SELECT 1 AS {}", q("__teaql_unit"))
-        } else {
-            format!("SELECT DISTINCT {dimension_sql} FROM {}", q("__teaql_base"))
-        }
-    } else {
-        let id = q(&format!("__teaql_id{owner}"));
-        let grain = q(&format!("__teaql_parent_grain{owner}"));
-        let mut fields = labels.clone();
-        fields.push(id.clone());
-        fields.extend(
-            measures
-                .iter()
-                .filter(|(_, binding)| !binding.all_rows())
-                .map(|(index, _)| q(&format!("__teaql_v{index}"))),
-        );
-        ctes.push(format!(
-            "{grain} AS (SELECT DISTINCT {} FROM {} WHERE {id} IS NOT NULL)",
-            fields.join(", "),
-            q("__teaql_base")
-        ));
-        let mut selections = labels.clone();
-        for (index, binding) in &measures {
-            let operand = if binding.all_rows() {
-                "*".into()
-            } else {
-                q(&format!("__teaql_v{index}"))
-            };
-            let call = measure_call(dialect, &layer.descriptor, binding, &operand)?;
-            selections.push(format!("{call} AS {}", q(&format!("__teaql_m{index}"))));
-        }
-        format!(
-            "SELECT {} FROM {grain}{}",
-            selections.join(", "),
-            if labels.is_empty() {
-                String::new()
-            } else {
-                format!(" GROUP BY {dimension_sql}")
+    let body = match (measures.as_slice(), dimensions.as_slice()) {
+        ([], []) => format!("SELECT 1 AS {}", q("__teaql_unit")),
+        ([], _) => format!("SELECT DISTINCT {dimension_sql} FROM {}", q("__teaql_base")),
+        _ => {
+            let id = q(&format!("__teaql_id{owner}"));
+            let grain = q(&format!("__teaql_parent_grain{owner}"));
+            let mut fields = labels.clone();
+            fields.push(id.clone());
+            fields.extend(
+                measures
+                    .iter()
+                    .filter(|(_, binding)| !binding.all_rows())
+                    .map(|(index, _)| q(&format!("__teaql_v{index}"))),
+            );
+            ctes.push(format!(
+                "{grain} AS (SELECT DISTINCT {} FROM {} WHERE {id} IS NOT NULL)",
+                fields.join(", "),
+                q("__teaql_base")
+            ));
+            let mut selections = labels.clone();
+            for (index, binding) in &measures {
+                let operand = measure_operand(dialect, binding, *index);
+                let call = measure_call(dialect, &layer.descriptor, binding, &operand)?;
+                selections.push(format!("{call} AS {}", q(&format!("__teaql_m{index}"))));
             }
-        )
+            format!(
+                "SELECT {} FROM {grain}{}",
+                selections.join(", "),
+                group_by_dimensions(&dimension_sql)
+            )
+        }
     };
     let raw_name = format!("__teaql_parent_cells{owner}");
     ctes.push(format!("{} AS ({body})", q(&raw_name)));
@@ -530,9 +495,9 @@ fn result_orders(
         {
             if let [arg] = args.as_slice() {
                 expr = arg;
-            } else {
-                break;
+                continue;
             }
+            break;
         }
         expr
     }
@@ -547,19 +512,22 @@ fn result_orders(
                 .clone()
                 .unwrap_or_else(|| Expr::column(&order.field));
             let key = identity_operand(&expression);
-            let gbk_key = if let Expr::Function {
-                function: teaql_core::ExprFunction::Gbk,
-                args,
-            } = key
-            {
-                let [arg] = args.as_slice() else {
-                    return Err(SqlCompileError::InvalidFunctionArguments(
-                        "GBK expects exactly one argument".into(),
-                    ));
-                };
-                Some(identity_operand(arg))
-            } else {
-                None
+            let gbk_key = match key {
+                Expr::Function {
+                    function: teaql_core::ExprFunction::Gbk,
+                    args,
+                } => {
+                    let arg = match args.as_slice() {
+                        [arg] => arg,
+                        _ => {
+                            return Err(SqlCompileError::InvalidFunctionArguments(
+                                "GBK expects exactly one argument".into(),
+                            ));
+                        }
+                    };
+                    Some(identity_operand(arg))
+                }
+                _ => None,
             };
             let mut matches = Vec::new();
             let mut consider = |binding_owner: usize, path: &[String], selected: Expr| {
@@ -602,22 +570,43 @@ fn result_orders(
                     .unwrap_or_else(|| crate::having::aggregate_expr(&binding.aggregate));
                 consider(binding.owner_layer, &binding.output_path, selected);
             }
-            if matches.len() != 1 {
-                return Err(SqlCompileError::InvalidFunctionArguments(
-                    if matches.is_empty() {
-                        "order expression is not a selected statistical result".into()
-                    } else {
-                        "ambiguous statistical order expression".into()
-                    },
-                ));
-            }
+            let (field, modifier) = match matches.as_slice() {
+                [] => {
+                    return Err(SqlCompileError::InvalidFunctionArguments(
+                        "order expression is not a selected statistical result".into(),
+                    ));
+                }
+                [_] => matches.pop().unwrap(),
+                _ => {
+                    return Err(SqlCompileError::InvalidFunctionArguments(
+                        "ambiguous statistical order expression".into(),
+                    ));
+                }
+            };
             let mut bound = order.clone();
-            let (field, modifier) = matches.pop().unwrap();
             bound.expr = modifier.then(|| Expr::gbk(Expr::column(&field)));
             bound.field = field;
             Ok(bound)
         })
         .collect()
+}
+
+fn group_by_dimensions(dimensions: &str) -> String {
+    if dimensions.is_empty() {
+        return String::new();
+    }
+    format!(" GROUP BY {dimensions}")
+}
+
+fn measure_operand(
+    dialect: &(impl SqlDialect + ?Sized),
+    binding: &teaql_core::aggregation_plan::MeasureBinding,
+    index: usize,
+) -> String {
+    if binding.all_rows() {
+        return "*".to_owned();
+    }
+    dialect.quote_ident(&format!("__teaql_v{index}"))
 }
 
 fn match_dimensions(
@@ -650,13 +639,9 @@ fn result_descriptor(plan: &StatisticalPlan) -> Result<EntityDescriptor, SqlComp
         );
     }
     for (index, measure) in plan.measures.iter().enumerate() {
-        let data_type = if matches!(
-            measure.aggregate.function,
-            AggregateFunction::Count | AggregateFunction::CountDistinct
-        ) {
-            DataType::I64
-        } else {
-            measure.input_type
+        let data_type = match measure.aggregate.function {
+            AggregateFunction::Count | AggregateFunction::CountDistinct => DataType::I64,
+            _ => measure.input_type,
         };
         descriptor = descriptor.property(
             PropertyDescriptor::new(measure.output_path.join("."), data_type)
@@ -715,8 +700,11 @@ pub fn decode_statistical_rows(
         path: &[String],
         value: Value,
     ) -> Result<(), String> {
-        let Some((name, rest)) = path.split_first() else {
-            return Err("empty statistical result path".into());
+        let (name, rest) = match path.split_first() {
+            Some((name, rest)) => (name, rest),
+            _ => {
+                return Err("empty statistical result path".into());
+            }
         };
         if rest.is_empty() {
             if row.insert(name.clone(), value).is_some() {
@@ -727,8 +715,11 @@ pub fn decode_statistical_rows(
         let entry = row
             .entry(name.clone())
             .or_insert_with(|| Value::Object(BTreeMap::new()));
-        let Value::Object(object) = entry else {
-            return Err(format!("conflicting statistical result path: {path:?}"));
+        let object = match entry {
+            Value::Object(object) => object,
+            _ => {
+                return Err(format!("conflicting statistical result path: {path:?}"));
+            }
         };
         insert(object, rest, value)
     }
@@ -757,20 +748,23 @@ pub fn decode_statistical_rows(
                             "invalid exact Decimal statistical result".to_owned()
                         })?);
                 }
-                let path = if let Some(index) = property.column_name.strip_prefix("__teaql_d") {
-                    &plan.dimensions[index
-                        .parse::<usize>()
-                        .map_err(|_| "invalid dimension column")?]
-                    .output_path
-                } else {
-                    let index = property
-                        .column_name
-                        .strip_prefix("__teaql_m")
-                        .ok_or("invalid measure column")?;
-                    &plan.measures[index
-                        .parse::<usize>()
-                        .map_err(|_| "invalid measure column")?]
-                    .output_path
+                let path = match property.column_name.strip_prefix("__teaql_d") {
+                    Some(index) => {
+                        &plan.dimensions[index
+                            .parse::<usize>()
+                            .map_err(|_| "invalid dimension column")?]
+                        .output_path
+                    }
+                    _ => {
+                        let index = property
+                            .column_name
+                            .strip_prefix("__teaql_m")
+                            .ok_or("invalid measure column")?;
+                        &plan.measures[index
+                            .parse::<usize>()
+                            .map_err(|_| "invalid measure column")?]
+                        .output_path
+                    }
                 };
                 insert(&mut result, path, value)?;
             }

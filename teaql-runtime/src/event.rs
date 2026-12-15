@@ -503,21 +503,27 @@ impl RawAuditEvent {
                 _ => format!("{:?}", v),
             });
             let mut safe_field = project(&change.field, raw_val_str.as_deref());
-            if change
+            match change
                 .old_value
                 .iter()
                 .chain(change.new_value.iter())
                 .any(crate::log_privacy::has_credentials)
             {
-                safe_field.value = Some("[REDACTED]".into());
-                safe_field.masked = true;
-                safe_field.output_length = Some("[REDACTED]".len());
-                safe_field.truncated = false;
-            } else if let Some(value) = &mut safe_field.value
-                && (safe_field.masked || (change.field != "id" && change.field != "version"))
-            {
-                crate::log_privacy::scrub(value, &secrets);
-                safe_field.output_length = Some(value.chars().count());
+                true => {
+                    safe_field.value = Some("[REDACTED]".into());
+                    safe_field.masked = true;
+                    safe_field.output_length = Some("[REDACTED]".len());
+                    safe_field.truncated = false;
+                }
+                false => {
+                    if let Some(value) = &mut safe_field.value
+                        && (safe_field.masked
+                            || (change.field != "id" && change.field != "version"))
+                    {
+                        crate::log_privacy::scrub(value, &secrets);
+                        safe_field.output_length = Some(value.chars().count());
+                    }
+                }
             }
             safe_fields.push(safe_field);
         }
@@ -790,10 +796,9 @@ mod field_name_tests {
         );
         event.map_field_names(|field| {
             if field == "school_type_id" {
-                "school_type".into()
-            } else {
-                field.into()
+                return "school_type".into();
             }
+            field.into()
         });
         assert_eq!(event.values.get("school_type"), Some(&Value::U64(1001)));
         assert_eq!(
@@ -812,10 +817,9 @@ mod field_name_tests {
         );
         collision.map_field_names(|field| {
             if field == "school_type_id" {
-                "school_type".into()
-            } else {
-                field.into()
+                return "school_type".into();
             }
+            field.into()
         });
         assert_eq!(collision.values.len(), 2);
         assert_eq!(collision.values.get("school_type"), Some(&Value::U64(1001)));

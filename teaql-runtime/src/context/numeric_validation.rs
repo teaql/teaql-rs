@@ -12,22 +12,28 @@ impl UserContext {
         location: &ObjectLocation,
         results: &mut CheckResults,
     ) {
-        let Some(descriptor) = self
+        let descriptor = match self
             .metadata
             .as_ref()
             .and_then(|metadata| metadata.entity(entity))
-        else {
-            return;
+        {
+            Some(descriptor) => descriptor,
+            _ => {
+                return;
+            }
         };
         for property in &descriptor.properties {
             let canonical =
                 crate::ledger_keys::canonical_field_from_storage(descriptor, &property.name)
                     .unwrap_or_else(|_| property.name.clone());
-            let Some(value) = values
+            let value = match values
                 .get(&canonical)
                 .or_else(|| values.get(&property.name))
-            else {
-                continue;
+            {
+                Some(value) => value,
+                _ => {
+                    continue;
+                }
             };
             // Required/null handling is a separate rule. An unselected field
             // is not an invalid number, and nullable null must remain null.
@@ -115,8 +121,9 @@ mod tests {
         values
     }
     fn invalid_result(error: RuntimeError, field: &str) -> CheckResult {
-        let RuntimeError::Check(results) = error else {
-            panic!("expected structured checker error")
+        let results = match error {
+            RuntimeError::Check(results) => results,
+            _ => panic!("expected structured checker error"),
         };
         results
             .into_iter()
@@ -161,8 +168,9 @@ mod tests {
                         wire.input_value.is_none(),
                         "do not encode NaN/Infinity as an ordinary JSON null"
                     );
-                    let Value::F64(unchanged) = values.get(field).unwrap() else {
-                        panic!("scalar changed")
+                    let unchanged = match values.get(field).unwrap() {
+                        Value::F64(unchanged) => unchanged,
+                        _ => panic!("scalar changed"),
                     };
                     assert_eq!(unchanged.to_bits(), number.to_bits());
                 }
@@ -179,8 +187,9 @@ mod tests {
             context
                 .check_and_fix_values("FloatProbe", &mut values)
                 .unwrap();
-            let Value::F64(actual) = values.get("required_double").unwrap() else {
-                panic!("scalar changed")
+            let actual = match values.get("required_double").unwrap() {
+                Value::F64(actual) => actual,
+                _ => panic!("scalar changed"),
             };
             assert_eq!(actual.to_bits(), number.to_bits());
             assert_eq!(values.get("optional_double"), Some(&Value::Null));

@@ -118,10 +118,9 @@ impl DynamicFieldStreamPlan {
         for id in ids {
             let count = occurrences.get_mut(id).expect("requested owner");
             *count -= 1;
-            let values = if *count == 0 {
-                stored.remove(id)
-            } else {
-                stored.get(id).cloned()
+            let values = match *count {
+                0 => stored.remove(id),
+                _ => stored.get(id).cloned(),
             }
             .ok_or_else(|| invalid("DYNAMIC_FIELD_BATCH_OMITTED_OWNER"))?;
             if values.keys().any(|code| !self.selection.contains(code)) {

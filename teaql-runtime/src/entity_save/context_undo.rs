@@ -66,9 +66,9 @@ impl Drop for ContextUndo {
         for (key, field, before) in &self.fields {
             if let Some(value) = before {
                 self.root.set(key.clone(), field.clone(), value.clone());
-            } else {
-                self.root.discard_restored_field(key, field);
+                continue;
             }
+            self.root.discard_restored_field(key, field);
         }
     }
 }

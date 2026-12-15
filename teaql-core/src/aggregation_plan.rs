@@ -443,10 +443,13 @@ impl StatisticalPlan {
                 self.measures.push(measure);
                 continue;
             }
-            let Expr::Column(field) = &projection.expr else {
-                return Err(StatisticalPlanError(
-                    "statistical expression projection requires further lowering".into(),
-                ));
+            let field = match &projection.expr {
+                Expr::Column(field) => field,
+                _ => {
+                    return Err(StatisticalPlanError(
+                        "statistical expression projection requires further lowering".into(),
+                    ));
+                }
             };
             field_exists(field)?;
             if !query.group_by.contains(field) || rolled_fields.contains(field.as_str()) {
@@ -471,12 +474,16 @@ impl StatisticalPlan {
             }
         }
         for aggregate in &query.aggregates {
-            if aggregate.field != "*" {
-                field_exists(&aggregate.field)?;
-            } else if aggregate.function != AggregateFunction::Count {
-                return Err(StatisticalPlanError(
-                    "only COUNT accepts the all-rows operand".to_owned(),
-                ));
+            match aggregate.field.as_str() {
+                field if field != "*" => {
+                    field_exists(&aggregate.field)?;
+                }
+                "*" if aggregate.function != AggregateFunction::Count => {
+                    return Err(StatisticalPlanError(
+                        "only COUNT accepts the all-rows operand".to_owned(),
+                    ));
+                }
+                _ => (),
             }
             if aggregate.alias.trim().is_empty() {
                 return Err(StatisticalPlanError(
@@ -512,14 +519,13 @@ impl StatisticalPlan {
                 expression: None,
                 result_type: identity.data_type,
             });
-            let fields = if query.projection.is_empty() {
-                descriptor
+            let fields = match query.projection.is_empty() {
+                true => descriptor
                     .properties
                     .iter()
                     .map(|property| property.name.as_str())
-                    .collect::<Vec<_>>()
-            } else {
-                query.projection.iter().map(String::as_str).collect()
+                    .collect::<Vec<_>>(),
+                false => query.projection.iter().map(String::as_str).collect(),
             };
             for field in fields {
                 field_exists(field)?;

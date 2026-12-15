@@ -45,8 +45,11 @@ impl TelemetryStartupConfiguration {
             .get(TELEMETRY_OTLP_ENDPOINT)
             .map(String::as_str)
             .unwrap_or("");
-        let Ok(endpoint) = url::Url::parse(raw) else {
-            return Self::Invalid("invalid-endpoint");
+        let endpoint = match url::Url::parse(raw) {
+            Ok(endpoint) => endpoint,
+            _ => {
+                return Self::Invalid("invalid-endpoint");
+            }
         };
         let authority = raw
             .split_once("://")
@@ -117,12 +120,14 @@ pub(crate) fn standard_runtime_telemetry() -> Arc<dyn RuntimeTelemetry> {
 
 fn initialize(config: TelemetryStartupConfiguration) -> Arc<dyn RuntimeTelemetry> {
     announce_once(config.message());
-    let TelemetryStartupConfiguration::Enabled {
-        service_name,
-        endpoint,
-    } = config
-    else {
-        return Arc::new(NoopRuntimeTelemetry);
+    let (service_name, endpoint) = match config {
+        TelemetryStartupConfiguration::Enabled {
+            service_name,
+            endpoint,
+        } => (service_name, endpoint),
+        _ => {
+            return Arc::new(NoopRuntimeTelemetry);
+        }
     };
     #[cfg(not(feature = "standard-telemetry"))]
     {
@@ -169,19 +174,22 @@ fn initialize(config: TelemetryStartupConfiguration) -> Arc<dyn RuntimeTelemetry
                     .ok()
             })
             .and_then(Result::ok);
-        if let Some(pipeline) = pipeline {
-            pipelines.retain(|_, value| value.strong_count() > 0);
-            pipelines.insert(key, Arc::downgrade(&pipeline));
-            announce_once(
+        match pipeline {
+            Some(pipeline) => {
+                pipelines.retain(|_, value| value.strong_count() > 0);
+                pipelines.insert(key, Arc::downgrade(&pipeline));
+                announce_once(
                 "TeaQL telemetry: enabled; full recording, traces, metrics, logs and masked SQL."
                     .into(),
             );
-            pipeline
-        } else {
-            notice(
-                "TeaQL telemetry: standard module initialization failed; business continues without export.",
-            );
-            Arc::new(NoopRuntimeTelemetry)
+                pipeline
+            }
+            _ => {
+                notice(
+                    "TeaQL telemetry: standard module initialization failed; business continues without export.",
+                );
+                Arc::new(NoopRuntimeTelemetry)
+            }
         }
     }
 }

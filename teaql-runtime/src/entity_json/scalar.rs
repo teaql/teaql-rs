@@ -5,10 +5,9 @@ use serde_json::{Number, Value as Json};
 use teaql_core::{Decimal, Value};
 const SAFE: u64 = 9_007_199_254_740_991;
 fn decimal_integer(text: &str, signed: bool) -> bool {
-    let digits = if signed {
-        text.strip_prefix('-').unwrap_or(text)
-    } else {
-        text
+    let digits = match signed {
+        true => text.strip_prefix('-').unwrap_or(text),
+        false => text,
     };
     !digits.is_empty()
         && digits.bytes().all(|v| v.is_ascii_digit())
@@ -62,10 +61,9 @@ fn date(text: &str) -> Option<chrono::NaiveDate> {
     if text.len() != 10
         || !text.bytes().enumerate().all(|(i, v)| {
             if i == 4 || i == 7 {
-                v == b'-'
-            } else {
-                v.is_ascii_digit()
+                return v == b'-';
             }
+            v.is_ascii_digit()
         })
     {
         return None;
@@ -86,18 +84,20 @@ pub(super) fn read(
         error
     };
     if matches!(node, Node::Null) {
-        return if field.nullable {
-            Ok(Value::Null)
-        } else {
-            Err(bad())
-        };
+        if field.nullable {
+            return Ok(Value::Null);
+        }
+        return Err(bad());
     }
     Ok(match &field.kind {
         Kind::Id => Value::U64(read_id(node).ok_or_else(bad)?),
         Kind::Long | Kind::Version => Value::I64(read_signed(node).ok_or_else(bad)?),
         Kind::Integer => {
-            let Node::Number(value) = node else {
-                return Err(bad());
+            let value = match node {
+                Node::Number(value) => value,
+                _ => {
+                    return Err(bad());
+                }
             };
             Value::I64(
                 value
@@ -107,20 +107,29 @@ pub(super) fn read(
             )
         }
         Kind::Boolean => {
-            let Node::Bool(value) = node else {
-                return Err(bad());
+            let value = match node {
+                Node::Bool(value) => value,
+                _ => {
+                    return Err(bad());
+                }
             };
             Value::Bool(value)
         }
         Kind::Text => {
-            let Node::Text(value) = node else {
-                return Err(bad());
+            let value = match node {
+                Node::Text(value) => value,
+                _ => {
+                    return Err(bad());
+                }
             };
             Value::Text(value)
         }
         Kind::Decimal => {
-            let Node::Text(text) = node else {
-                return Err(bad());
+            let text = match node {
+                Node::Text(text) => text,
+                _ => {
+                    return Err(bad());
+                }
             };
             if text.len() > 4096 || !plain_decimal(&text) {
                 return Err(bad());
@@ -128,36 +137,49 @@ pub(super) fn read(
             Value::Decimal(Decimal::from_str_exact(&text).map_err(|_| bad())?)
         }
         Kind::Float | Kind::Double => {
-            let Node::Number(number) = node else {
-                return Err(bad());
-            };
-            let value = number.as_f64().filter(|v| v.is_finite()).ok_or_else(bad)?;
-            let value = if matches!(field.kind, Kind::Float) {
-                let number = value as f32;
-                if !number.is_finite() {
+            let number = match node {
+                Node::Number(number) => number,
+                _ => {
                     return Err(bad());
                 }
-                f64::from(number)
-            } else {
-                value
+            };
+            let value = number.as_f64().filter(|v| v.is_finite()).ok_or_else(bad)?;
+            let value = match field.kind {
+                Kind::Float => {
+                    let number = value as f32;
+                    if !number.is_finite() {
+                        return Err(bad());
+                    }
+                    f64::from(number)
+                }
+                _ => value,
             };
             Value::F64(value)
         }
         Kind::Date => {
-            let Node::Text(text) = node else {
-                return Err(bad());
+            let text = match node {
+                Node::Text(text) => text,
+                _ => {
+                    return Err(bad());
+                }
             };
             Value::Date(date(&text).ok_or_else(bad)?)
         }
         Kind::Time => {
-            let Node::Text(text) = node else {
-                return Err(bad());
+            let text = match node {
+                Node::Text(text) => text,
+                _ => {
+                    return Err(bad());
+                }
             };
             Value::Text(time(&text).ok_or_else(bad)?.to_string())
         }
         Kind::DateTime => {
-            let Node::Text(text) = node else {
-                return Err(bad());
+            let text = match node {
+                Node::Text(text) => text,
+                _ => {
+                    return Err(bad());
+                }
             };
             let value = chrono::DateTime::parse_from_rfc3339(&text).map_err(|_| bad())?;
             if !(1..=9999).contains(&value.year())
@@ -184,11 +206,10 @@ pub(super) fn write(
         error
     };
     if matches!(value, Value::Null) {
-        return if field.nullable {
-            Ok(Json::Null)
-        } else {
-            Err(bad())
-        };
+        if field.nullable {
+            return Ok(Json::Null);
+        }
+        return Err(bad());
     }
     Ok(match (&field.kind, value) {
         (Kind::Id, Value::U64(value)) => Json::String(value.to_string()),

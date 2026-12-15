@@ -106,9 +106,9 @@ impl TransactionSaveState {
         while let Some(graph) = staged.pop() {
             if committed {
                 graph.discard();
-            } else {
-                graph.restore();
+                continue;
             }
+            graph.restore();
         }
         if !committed {
             for ledger in self

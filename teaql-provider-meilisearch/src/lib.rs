@@ -399,23 +399,29 @@ mod tests {
                 );
 
                 let arr = record.get("arr_val").unwrap();
-                if let Value::List(list) = arr {
-                    assert_eq!(list.len(), 3);
-                    assert_eq!(list[0], Value::I64(1));
-                    assert_eq!(list[1], Value::Text("two".to_string()));
-                    assert_eq!(list[2], Value::Null);
-                } else {
-                    panic!("Expected List");
+                match arr {
+                    Value::List(list) => {
+                        assert_eq!(list.len(), 3);
+                        assert_eq!(list[0], Value::I64(1));
+                        assert_eq!(list[1], Value::Text("two".to_string()));
+                        assert_eq!(list[2], Value::Null);
+                    }
+                    _ => {
+                        panic!("Expected List");
+                    }
                 }
 
                 let obj = record.get("obj_val").unwrap();
-                if let Value::Object(nested) = obj {
-                    assert_eq!(
-                        nested.get("nested"),
-                        Some(&Value::Text("value".to_string()))
-                    );
-                } else {
-                    panic!("Expected Object");
+                match obj {
+                    Value::Object(nested) => {
+                        assert_eq!(
+                            nested.get("nested"),
+                            Some(&Value::Text("value".to_string()))
+                        );
+                    }
+                    _ => {
+                        panic!("Expected Object");
+                    }
                 }
             }
             _ => panic!("Expected Object"),

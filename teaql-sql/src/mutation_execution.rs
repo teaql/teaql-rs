@@ -26,7 +26,10 @@ fn statement_trace(
 ) -> Vec<teaql_core::TraceNode> {
     use teaql_core::{TraceKind, TraceNode};
     let mut trace = request.execution_trace_chain();
-    let Some(scope) = scope else { return trace };
+    let scope = match scope {
+        Some(scope) => scope,
+        _ => return trace,
+    };
     let mut scopes = Vec::new();
     let mut current = Some(scope.as_ref());
     while let Some(node) = current {
@@ -51,12 +54,10 @@ fn statement_trace(
         .collect::<Vec<_>>();
     // The existing first graph reason and its request intent are one slot, not
     // a second child reason. Retain its identity when the batch repeats it.
-    let repeated = if source.comment == prefix[0].comment {
-        Some(0)
-    } else if source.comment == prefix.last().unwrap().comment {
-        Some(prefix.len() - 1)
-    } else {
-        None
+    let repeated = match &source.comment {
+        comment if comment == &prefix[0].comment => Some(0),
+        comment if comment == &prefix.last().unwrap().comment => Some(prefix.len() - 1),
+        _ => None,
     };
     if let Some(repeated) = repeated {
         let index = trace
@@ -200,41 +201,42 @@ impl<T> ObservedTransport<'_, T> {
             ended_at: now,
             affected_rows: None,
             result_count: None,
-            trace_chain: if operation == DataServiceOperation::Query {
-                // Readback is derived work, not a fresh caller operation.
-                let root = self
-                    .trace
-                    .first()
-                    .map(|node| node.entity_type.as_str())
-                    .unwrap_or("unknown");
-                let mut trace = vec![
-                    teaql_core::TraceNode::typed(
-                        teaql_core::TraceKind::Comment,
-                        root,
-                        None,
-                        &self.comment,
-                    ),
-                    teaql_core::TraceNode::typed(
-                        teaql_core::TraceKind::Purpose,
-                        root,
-                        None,
-                        "verify the persisted mutation result",
-                    ),
-                ];
-                trace.extend(
-                    self.trace
-                        .iter()
-                        .filter(|node| {
-                            !matches!(
-                                node.kind,
-                                teaql_core::TraceKind::Comment | teaql_core::TraceKind::Purpose
-                            )
-                        })
-                        .cloned(),
-                );
-                trace
-            } else {
-                self.trace.clone()
+            trace_chain: match operation {
+                DataServiceOperation::Query => {
+                    // Readback is derived work, not a fresh caller operation.
+                    let root = self
+                        .trace
+                        .first()
+                        .map(|node| node.entity_type.as_str())
+                        .unwrap_or("unknown");
+                    let mut trace = vec![
+                        teaql_core::TraceNode::typed(
+                            teaql_core::TraceKind::Comment,
+                            root,
+                            None,
+                            &self.comment,
+                        ),
+                        teaql_core::TraceNode::typed(
+                            teaql_core::TraceKind::Purpose,
+                            root,
+                            None,
+                            "verify the persisted mutation result",
+                        ),
+                    ];
+                    trace.extend(
+                        self.trace
+                            .iter()
+                            .filter(|node| {
+                                !matches!(
+                                    node.kind,
+                                    teaql_core::TraceKind::Comment | teaql_core::TraceKind::Purpose
+                                )
+                            })
+                            .cloned(),
+                    );
+                    trace
+                }
+                _ => self.trace.clone(),
             },
             comment: Some(self.comment.clone()),
             backend_request_id: None,
@@ -268,7 +270,9 @@ impl<T> ObservedTransport<'_, T> {
             // grouping remains intact.
             metadata.statements = vec![write.unwrap_or_else(|| metadata.clone())];
             metadata.statements.extend(readbacks);
-        } else if let Some(write) = write {
+            return;
+        }
+        if let Some(write) = write {
             *metadata = write;
         }
     }
@@ -670,32 +674,32 @@ async fn execute_one<D: SqlDialect + Sync, T: SqlTransport>(
     metadata.ended_at = SystemTime::now();
     metadata.affected_rows = Some(affected_rows);
     metadata.sql_log.execution_outcome = Some(SqlExecutionOutcome::Success);
-    let persisted_snapshot = if readback && affected_rows == 1 {
-        if let Some(id) = persisted_id {
-            let target = Expr::eq("id", id);
-            let target = match &scope.readback_guard {
-                Some(guard) => Expr::and([target, (**guard).clone()]),
-                None => target,
-            };
-            let query = SelectQuery::new(entity_name.clone()).filter(target);
-            let compiled_readback =
-                compile_select_with_cache(dialect, cache, readback_entity, &query)
-                    .map_err(SqlExecutorError::Compile)?;
-            let mut rows = observed
-                .fetch_all_compact_sql(&compiled_readback)
-                .await
-                .map_err(SqlExecutorError::Transport)?;
-            if rows.len() != 1 {
-                return Err(SqlExecutorError::PersistedRecord(format!(
-                    "persisted {entity_name} record could not be read back"
-                )));
+    let persisted_snapshot = match readback && affected_rows == 1 {
+        true => match persisted_id {
+            Some(id) => {
+                let target = Expr::eq("id", id);
+                let target = match &scope.readback_guard {
+                    Some(guard) => Expr::and([target, (**guard).clone()]),
+                    None => target,
+                };
+                let query = SelectQuery::new(entity_name.clone()).filter(target);
+                let compiled_readback =
+                    compile_select_with_cache(dialect, cache, readback_entity, &query)
+                        .map_err(SqlExecutorError::Compile)?;
+                let mut rows = observed
+                    .fetch_all_compact_sql(&compiled_readback)
+                    .await
+                    .map_err(SqlExecutorError::Transport)?;
+                if rows.len() != 1 {
+                    return Err(SqlExecutorError::PersistedRecord(format!(
+                        "persisted {entity_name} record could not be read back"
+                    )));
+                }
+                rows.pop().map(|row| EntitySnapshot::from(row.into_map()))
             }
-            rows.pop().map(|row| EntitySnapshot::from(row.into_map()))
-        } else {
-            None
-        }
-    } else {
-        None
+            _ => None,
+        },
+        false => None,
     };
     observed.retain_successful_readbacks(&mut metadata);
     Ok(MutationResult {

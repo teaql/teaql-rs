@@ -934,8 +934,11 @@ impl UserContext {
     }
 
     pub fn set_language_code(&mut self, code: &str) -> Result<(), RuntimeError> {
-        let Some(language) = Language::from_code(code) else {
-            return Err(RuntimeError::UnsupportedLocale(code.to_owned()));
+        let language = match Language::from_code(code) {
+            Some(language) => language,
+            _ => {
+                return Err(RuntimeError::UnsupportedLocale(code.to_owned()));
+            }
         };
         self.language = language;
         Ok(())
@@ -1480,9 +1483,9 @@ impl UserContext {
             for field in fields {
                 if let Some(value) = before.get(field) {
                     values.insert(field.to_owned(), value.clone());
-                } else {
-                    values.remove(field);
+                    continue;
                 }
+                values.remove(field);
             }
         }
         result
@@ -1505,8 +1508,8 @@ impl UserContext {
             .and_then(|registry| registry.checker(entity));
         let mut results = CheckResults::new();
         if let Some(checker) = checker {
-            crate::entity_save::with_fix_time(self, || {
-                if let Some(changed) = changed {
+            crate::entity_save::with_fix_time(self, || match changed {
+                Some(changed) => {
                     checker.check_and_fix_for_mutation(
                         self,
                         values,
@@ -1514,7 +1517,8 @@ impl UserContext {
                         &mut results,
                         changed,
                     );
-                } else {
+                }
+                _ => {
                     checker.check_and_fix(self, values, location, &mut results);
                 }
             });
@@ -1613,9 +1617,9 @@ impl UserContext {
                 for (field, old) in before {
                     if let Some(old) = old {
                         values.insert(field, old);
-                    } else {
-                        values.remove(&field);
+                        continue;
                     }
+                    values.remove(&field);
                 }
             }
         }
@@ -1632,26 +1636,26 @@ impl UserContext {
         // A typed SQL null is still null. Normalize only this uncommon case,
         // borrowing the ordinary plan map without copying its strings/values.
         let normalized;
-        let values = if values
+        let values = match values
             .values()
             .any(|value| matches!(value, Value::TypedNull(_)))
         {
-            normalized = values
-                .iter()
-                .map(|(field, value)| {
-                    (
-                        field.clone(),
-                        if matches!(value, Value::TypedNull(_)) {
-                            Value::Null
-                        } else {
-                            value.clone()
-                        },
-                    )
-                })
-                .collect::<BTreeMap<_, _>>();
-            &normalized
-        } else {
-            values
+            true => {
+                normalized = values
+                    .iter()
+                    .map(|(field, value)| {
+                        (
+                            field.clone(),
+                            match value {
+                                Value::TypedNull(_) => Value::Null,
+                                _ => value.clone(),
+                            },
+                        )
+                    })
+                    .collect::<BTreeMap<_, _>>();
+                &normalized
+            }
+            false => values,
         };
         let mut results = CheckResults::new();
         let location = ObjectLocation::root();
@@ -1936,8 +1940,11 @@ mod sql_log_option_tests {
         );
         assert_eq!(entry.pretty_sql, entry.debug_sql);
         let buffered = buffer.entries.lock().unwrap();
-        let LogPayload::Sql(buffered_sql) = &buffered[0].payload else {
-            panic!("expected SQL log");
+        let buffered_sql = match &buffered[0].payload {
+            LogPayload::Sql(buffered_sql) => buffered_sql,
+            _ => {
+                panic!("expected SQL log");
+            }
         };
         assert_eq!(buffered_sql, &entry);
         let ordinary_text = crate::log_formatter::LogFormatter::format_sql_log(

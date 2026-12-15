@@ -85,7 +85,10 @@ fn model_masked(context: &UserContext, result: &CheckResult) -> bool {
             LocationSegment::Member(name) => Some(name.as_str()),
             _ => None,
         });
-    let Some(field) = field else { return false };
+    let field = match field {
+        Some(field) => field,
+        _ => return false,
+    };
     field_masked(context, result.entity_type.as_deref(), field)
 }
 
@@ -93,8 +96,11 @@ fn field_masked(context: &UserContext, entity: Option<&str>, field: &str) -> boo
     if field.starts_with('#') {
         return true;
     }
-    let Some(descriptor) = entity.and_then(|entity| context.entity(entity)) else {
-        return false;
+    let descriptor = match entity.and_then(|entity| context.entity(entity)) {
+        Some(descriptor) => descriptor,
+        _ => {
+            return false;
+        }
     };
     descriptor.audit_mask_fields.iter().any(|masked| {
         masked == field
@@ -107,12 +113,10 @@ fn project(value: &mut Value, credential: bool, masked: bool, secrets: &mut Vec<
     if (!credential && !masked) || matches!(value, Value::Null | Value::TypedNull(_)) {
         return;
     }
-    let projected = if credential {
-        Value::Text(REDACTED.into())
-    } else if matches!(value, Value::Text(text) if text == REDACTED) {
-        value.clone()
-    } else {
-        crate::log_privacy::mask_business_value(value)
+    let projected = match value {
+        _ if credential => Value::Text(REDACTED.into()),
+        Value::Text(text) if text == REDACTED => value.clone(),
+        _ => crate::log_privacy::mask_business_value(value),
     };
     // Re-translation must not turn an already-safe mask into a new secret,
     // rewrite a cached localized message, or mask an object sentinel twice.

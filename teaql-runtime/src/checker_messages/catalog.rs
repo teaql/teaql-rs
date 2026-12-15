@@ -63,11 +63,11 @@ impl Template {
                 }
                 nodes.push(Node::Argument(name.into()));
                 offset += name.len() + 2;
-            } else {
-                let c = rest.chars().next().expect("remaining UTF-8");
-                literal.push(c);
-                offset += c.len_utf8();
+                continue;
             }
+            let c = rest.chars().next().expect("remaining UTF-8");
+            literal.push(c);
+            offset += c.len_utf8();
         }
         if !literal.is_empty() {
             nodes.push(Node::Literal(literal));
@@ -369,10 +369,9 @@ impl CheckerMessageCatalog {
         shape: MessageShape,
     ) -> Option<MessageSelection> {
         if self.application {
-            self.lookup(language, rule, shape)
-        } else {
-            None
+            return self.lookup(language, rule, shape);
         }
+        None
     }
 
     pub fn select(&self, language: Language, rule: &str, shape: MessageShape) -> MessageSelection {
@@ -431,15 +430,12 @@ impl CheckerMessageCatalog {
 }
 
 pub fn ordinal(position: u128) -> String {
-    let suffix = if (11..=13).contains(&(position % 100)) {
-        "th"
-    } else {
-        match position % 10 {
-            1 => "st",
-            2 => "nd",
-            3 => "rd",
-            _ => "th",
-        }
+    let suffix = match (position % 100, position % 10) {
+        (11..=13, _) => "th",
+        (_, 1) => "st",
+        (_, 2) => "nd",
+        (_, 3) => "rd",
+        _ => "th",
     };
     format!("{position}{suffix}")
 }

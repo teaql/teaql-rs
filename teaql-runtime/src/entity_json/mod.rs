@@ -114,13 +114,16 @@ fn model_element_name(native_type: &str) -> String {
     let mut result = String::with_capacity(native_type.len());
     let mut previous = None;
     for ch in native_type.chars() {
-        if ch.len_utf16() == 1 && ch.is_uppercase() {
-            if previous.is_some_and(|prev| prev != '_') {
-                result.push('_');
+        match ch.len_utf16() == 1 && ch.is_uppercase() {
+            true => {
+                if previous.is_some_and(|prev| prev != '_') {
+                    result.push('_');
+                }
+                result.push(ch.to_lowercase().next().unwrap_or(ch));
             }
-            result.push(ch.to_lowercase().next().unwrap_or(ch));
-        } else {
-            result.push(ch);
+            false => {
+                result.push(ch);
+            }
         }
         previous = Some(ch);
     }

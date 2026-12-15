@@ -388,12 +388,11 @@ impl ReqwestHttpRequestService {
         let headers = Self::headers(context, call)?;
         let started = self.clock.now();
         let total = state.profile.total_timeout;
-        let max_attempts = if call.retry_mode() == HttpRetryMode::ConfirmedIdempotent
+        let max_attempts = match call.retry_mode() == HttpRetryMode::ConfirmedIdempotent
             && state.profile.retryable_methods.contains(&call.method())
         {
-            state.profile.max_attempts
-        } else {
-            1
+            true => state.profile.max_attempts,
+            false => 1,
         };
         loop {
             state
@@ -414,26 +413,29 @@ impl ReqwestHttpRequestService {
                 .await;
             match result {
                 Ok((status, body)) => {
-                    if status == 429 || status >= 500 {
-                        circuit.failed(self.clock.as_ref());
-                        if *attempts < max_attempts {
-                            self.backoff(state.profile.retry_delay, *attempts, started, total)
-                                .await?;
-                            continue;
+                    match status {
+                        429 | 500.. => {
+                            circuit.failed(self.clock.as_ref());
+                            if *attempts < max_attempts {
+                                self.backoff(state.profile.retry_delay, *attempts, started, total)
+                                    .await?;
+                                continue;
+                            }
                         }
-                    } else {
-                        circuit.succeeded();
+                        _ => {
+                            circuit.succeeded();
+                        }
                     }
                     return HttpResponse::new(status, body, *attempts);
                 }
                 Err(error) => {
-                    if matches!(
-                        error,
-                        HttpFailure::ResponseTooLarge | HttpFailure::InvalidInput
-                    ) {
-                        circuit.neutral();
-                    } else {
-                        circuit.failed(self.clock.as_ref());
+                    match error {
+                        HttpFailure::ResponseTooLarge | HttpFailure::InvalidInput => {
+                            circuit.neutral();
+                        }
+                        _ => {
+                            circuit.failed(self.clock.as_ref());
+                        }
                     }
                     if *attempts < max_attempts
                         && !matches!(
@@ -478,12 +480,12 @@ impl ReqwestHttpRequestService {
             .map_err(|_| HttpFailure::Timeout)?
             .map_err(|error| {
                 if error.is_timeout() {
-                    HttpFailure::Timeout
-                } else if call.method() == HttpMethod::Post {
-                    HttpFailure::AmbiguousOutcome
-                } else {
-                    HttpFailure::UpstreamFailure
+                    return HttpFailure::Timeout;
                 }
+                if call.method() == HttpMethod::Post {
+                    return HttpFailure::AmbiguousOutcome;
+                }
+                HttpFailure::UpstreamFailure
             })?;
         let status = response.status().as_u16();
         let mut response = response;
@@ -498,13 +500,15 @@ impl ReqwestHttpRequestService {
                 .map_err(|_| HttpFailure::Timeout)?
                 .map_err(|error| {
                     if error.is_timeout() {
-                        HttpFailure::Timeout
-                    } else {
-                        HttpFailure::UpstreamFailure
+                        return HttpFailure::Timeout;
                     }
+                    HttpFailure::UpstreamFailure
                 })?;
-            let Some(chunk) = chunk else {
-                break;
+            let chunk = match chunk {
+                Some(chunk) => chunk,
+                _ => {
+                    break;
+                }
             };
             if chunk.len() > state.profile.max_response_bytes - body.len() {
                 return Err(HttpFailure::ResponseTooLarge);
@@ -518,8 +522,11 @@ impl ReqwestHttpRequestService {
 #[async_trait]
 impl HttpRequestService for ReqwestHttpRequestService {
     fn profile_is_encrypted_or_loopback(&self, profile: &str) -> bool {
-        let Some(state) = self.profiles.get(profile) else {
-            return false;
+        let state = match self.profiles.get(profile) {
+            Some(state) => state,
+            _ => {
+                return false;
+            }
         };
         let base = &state.profile.base;
         if base.scheme() == "https" {
@@ -621,7 +628,12 @@ impl HttpRequestService for ReqwestHttpRequestService {
 fn safe_text(value: &str) -> String {
     value
         .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| {
+            if c.is_control() {
+                return ' ';
+            }
+            c
+        })
         .collect()
 }
 
@@ -649,8 +661,11 @@ impl State {
             .gate
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        let Some(until) = gate.open_until else {
-            return Ok(false);
+        let until = match gate.open_until {
+            Some(until) => until,
+            _ => {
+                return Ok(false);
+            }
         };
         if clock.now() < until || gate.half_open_inflight >= self.profile.half_open_probes {
             return Err(HttpFailure::CircuitOpen);

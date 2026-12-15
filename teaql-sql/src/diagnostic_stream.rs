@@ -74,26 +74,30 @@ impl<E> Stream for DiagnosticStream<'_, E> {
     type Item = Result<StreamChunk, E>;
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
-        let Some(source) = this.source.as_mut() else {
-            return Poll::Ready(None);
-        };
-        let result = if let Some(scope) = &this.scope {
-            let mut result = None;
-            let mut invoked = false;
-            let mut callback = || {
-                invoked = true;
-                result = Some(source.as_mut().poll_next(cx));
-            };
-            let attempted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                scope.with_context(&mut callback)
-            }));
-            match (attempted, result) {
-                (_, Some(result)) => result,
-                (Err(payload), None) if invoked => std::panic::resume_unwind(payload),
-                _ => source.as_mut().poll_next(cx),
+        let source = match this.source.as_mut() {
+            Some(source) => source,
+            _ => {
+                return Poll::Ready(None);
             }
-        } else {
-            source.as_mut().poll_next(cx)
+        };
+        let result = match &this.scope {
+            Some(scope) => {
+                let mut result = None;
+                let mut invoked = false;
+                let mut callback = || {
+                    invoked = true;
+                    result = Some(source.as_mut().poll_next(cx));
+                };
+                let attempted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    scope.with_context(&mut callback)
+                }));
+                match (attempted, result) {
+                    (_, Some(result)) => result,
+                    (Err(payload), None) if invoked => std::panic::resume_unwind(payload),
+                    _ => source.as_mut().poll_next(cx),
+                }
+            }
+            _ => source.as_mut().poll_next(cx),
         };
         match result {
             Poll::Ready(Some(Ok(chunk))) => {
@@ -118,10 +122,9 @@ impl<E> Stream for DiagnosticStream<'_, E> {
 
 impl<E> Drop for DiagnosticStream<'_, E> {
     fn drop(&mut self) {
-        self.finish(if std::thread::panicking() {
-            SqlExecutionOutcome::Failure
-        } else {
-            SqlExecutionOutcome::Cancelled
+        self.finish(match std::thread::panicking() {
+            true => SqlExecutionOutcome::Failure,
+            false => SqlExecutionOutcome::Cancelled,
         });
     }
 }
@@ -147,10 +150,9 @@ mod tests {
         type Item = Result<StreamChunk, std::io::Error>;
         fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
             if self.pending {
-                Poll::Pending
-            } else {
-                Poll::Ready(self.values.pop_front())
+                return Poll::Pending;
             }
+            Poll::Ready(self.values.pop_front())
         }
     }
     impl Drop for Source {

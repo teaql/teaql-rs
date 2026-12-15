@@ -336,12 +336,11 @@ impl<'a> Iterator for FieldEntries<'a> {
             .map(|(slot, _)| self.symbols.unwrap().field(*slot).unwrap());
         if fixed.is_some_and(|f| self.named.peek().is_none_or(|(name, _)| f < name.as_str())) {
             let (slot, value) = self.fixed.next().unwrap();
-            Some((MutationField::Fixed(self.symbols.unwrap(), *slot), value))
-        } else {
-            self.named
-                .next()
-                .map(|(name, value)| (MutationField::Named(name.clone()), value))
+            return Some((MutationField::Fixed(self.symbols.unwrap(), *slot), value));
         }
+        self.named
+            .next()
+            .map(|(name, value)| (MutationField::Named(name.clone()), value))
     }
 }
 pub struct NamedEntries<'a> {
@@ -358,12 +357,11 @@ impl<'a> Iterator for NamedEntries<'a> {
             .map(|(slot, _)| self.symbols.unwrap().field(*slot).unwrap());
         if fixed.is_some_and(|f| self.named.peek().is_none_or(|(name, _)| f < name.as_str())) {
             let (slot, value) = self.fixed.next().unwrap();
-            Some((self.symbols.unwrap().field(*slot).unwrap(), value))
-        } else {
-            self.named
-                .next()
-                .map(|(name, value)| (name.as_str(), value))
+            return Some((self.symbols.unwrap().field(*slot).unwrap(), value));
         }
+        self.named
+            .next()
+            .map(|(name, value)| (name.as_str(), value))
     }
 }
 impl Deref for MutationValues {
@@ -682,8 +680,9 @@ mod shared_snapshot_tests {
         ]));
         let mut changed = original.clone();
         assert!(std::ptr::eq(&*original, &*changed));
-        let Value::Object(nested) = changed.get_mut("nested").unwrap() else {
-            panic!("object")
+        let nested = match changed.get_mut("nested").unwrap() {
+            Value::Object(nested) => nested,
+            _ => panic!("object"),
         };
         nested.insert("label".into(), Value::from("new"));
         changed.remove("nullable");

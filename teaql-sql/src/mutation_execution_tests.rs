@@ -299,20 +299,22 @@ async fn mutation_target_id_is_sql_intent_provenance_without_changing_plain_bind
                 teaql_core::MutationIntent::new("what: mutate customer 1001").unwrap(),
             );
             let (executor, entries, observer) = fixture(
-                if failure {
-                    Mode::FailWrite(1)
-                } else {
-                    Mode::Success
+                match failure {
+                    true => Mode::FailWrite(1),
+                    false => Mode::Success,
                 },
                 false,
             );
             let result = executor.mutate_observed(request, Some(observer)).await;
-            let write = if failure {
-                assert!(result.is_err());
-                entries.lock().unwrap()[0].clone()
-            } else {
-                assert!(entries.lock().unwrap().is_empty());
-                result.unwrap().metadata
+            let write = match failure {
+                true => {
+                    assert!(result.is_err());
+                    entries.lock().unwrap()[0].clone()
+                }
+                false => {
+                    assert!(entries.lock().unwrap().is_empty());
+                    result.unwrap().metadata
+                }
             };
             assert!(write.params.contains(&Value::U64(1001)));
             assert!(

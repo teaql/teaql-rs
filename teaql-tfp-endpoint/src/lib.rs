@@ -305,10 +305,11 @@ pub fn retain_submitted_paths(
         if wire.location.len() != 1 {
             continue;
         }
-        let Some(teaql_runtime::WireLocationSegment::Property { name: canonical }) =
-            wire.location.first()
-        else {
-            continue;
+        let canonical = match wire.location.first() {
+            Some(teaql_runtime::WireLocationSegment::Property { name: canonical }) => canonical,
+            _ => {
+                continue;
+            }
         };
         if let Some(path) = normalized.source_instance_paths.get(canonical) {
             result.source_instance_path = Some(path.clone());
@@ -370,12 +371,14 @@ fn compact_row_to_wire_json(
 ) -> Result<JsonValue, String> {
     let mut output = serde_json::Map::new();
     for (internal, value) in row.iter() {
-        let public = if let Some(public) = response_fields.get(internal) {
-            public.clone()
-        } else if aggregate_aliases.contains(internal) {
-            internal.clone()
-        } else {
-            return Err(format!("Unexpected query result field: {internal}"));
+        let public = match response_fields.get(internal) {
+            Some(public) => public.clone(),
+            _ => match aggregate_aliases.contains(internal) {
+                true => internal.clone(),
+                false => {
+                    return Err(format!("Unexpected query result field: {internal}"));
+                }
+            },
         };
         let wire_value = value_to_wire_json(value, long_fields.contains(internal))?;
         if output.insert(public.clone(), wire_value).is_some() {
@@ -428,16 +431,22 @@ fn normalize_modeled_long_mutation_values(
         .as_object_mut()
         .ok_or_else(|| "Mutation payload must be an object".to_owned())?;
     for field in long_fields {
-        let Some(value) = object.get_mut(field) else {
-            continue;
+        let value = match object.get_mut(field) {
+            Some(value) => value,
+            _ => {
+                continue;
+            }
         };
         if value.is_null() {
             continue;
         }
-        let Some(text) = value.as_str() else {
-            return Err(format!(
-                "Modeled Long mutation value must be a decimal string: {field}"
-            ));
+        let text = match value.as_str() {
+            Some(text) => text,
+            _ => {
+                return Err(format!(
+                    "Modeled Long mutation value must be a decimal string: {field}"
+                ));
+            }
         };
         let parsed = text.parse::<i64>().map_err(|_| {
             format!("Modeled Long mutation value is outside signed 64-bit range: {field}")
@@ -1059,14 +1068,15 @@ where
             .map_err(TfpEndpointError::TranslationError)?;
 
         let is_create = tfp_mutation.action == "Create";
-        let result = if is_create {
-            self.mutation_executor.mutate(core_mutation).await
-        } else {
-            let tenant_guard =
-                teaql_core::Expr::eq(&trusted.tenant_field, trusted.tenant_id.clone());
-            self.mutation_executor
-                .mutate_guarded(GuardedMutationRequest::new(core_mutation, tenant_guard))
-                .await
+        let result = match is_create {
+            true => self.mutation_executor.mutate(core_mutation).await,
+            false => {
+                let tenant_guard =
+                    teaql_core::Expr::eq(&trusted.tenant_field, trusted.tenant_id.clone());
+                self.mutation_executor
+                    .mutate_guarded(GuardedMutationRequest::new(core_mutation, tenant_guard))
+                    .await
+            }
         }
         .map_err(|error| TfpEndpointError::ExecutionError(error.to_string()))?;
 
@@ -1326,10 +1336,9 @@ fn effective_field_mappings(
     entity: &str,
     writable: bool,
 ) -> Result<std::collections::BTreeMap<String, String>, String> {
-    let configured = if writable {
-        trusted.writable_field_mappings.get(entity)
-    } else {
-        trusted.field_mappings.get(entity)
+    let configured = match writable {
+        true => trusted.writable_field_mappings.get(entity),
+        false => trusted.field_mappings.get(entity),
     }
     .ok_or_else(|| format!("No field policy for entity: {entity}"))?;
     Ok(trusted
@@ -1343,8 +1352,11 @@ fn effective_field_types(
     trusted: &TrustedQueryContext,
     entity: &str,
 ) -> Result<Option<std::collections::BTreeMap<String, teaql_core::DataType>>, String> {
-    let Some(metadata) = trusted.wire_metadata.get(entity) else {
-        return Ok(None);
+    let metadata = match trusted.wire_metadata.get(entity) {
+        Some(metadata) => metadata,
+        _ => {
+            return Ok(None);
+        }
     };
     let policy = trusted
         .field_mappings
@@ -1357,8 +1369,11 @@ fn effective_long_fields(
     trusted: &TrustedQueryContext,
     entity: &str,
 ) -> Result<std::collections::BTreeSet<String>, String> {
-    let Some(metadata) = trusted.wire_metadata.get(entity) else {
-        return Ok(std::collections::BTreeSet::new());
+    let metadata = match trusted.wire_metadata.get(entity) {
+        Some(metadata) => metadata,
+        _ => {
+            return Ok(std::collections::BTreeSet::new());
+        }
     };
     let policy = trusted
         .field_mappings
@@ -1487,13 +1502,17 @@ mod tests {
 
     impl QueryExecutor for StubExecutor {
         async fn query(&self, request: QueryRequest) -> Result<QueryResult, Self::Error> {
-            let rows = if !request.query.group_by.is_empty() {
-                vec![teaql_core::CompactRow::from_map(Record::from([
-                    ("status_id".into(), teaql_core::Value::I64(1001)),
-                    ("__tfpFacetCount".into(), teaql_core::Value::I64(2)),
-                ]))]
-            } else if request.query.entity == "OrderStatus" {
-                vec![
+            let rows = match (
+                request.query.group_by.is_empty(),
+                request.query.entity.as_str(),
+            ) {
+                (false, _) => {
+                    vec![teaql_core::CompactRow::from_map(Record::from([
+                        ("status_id".into(), teaql_core::Value::I64(1001)),
+                        ("__tfpFacetCount".into(), teaql_core::Value::I64(2)),
+                    ]))]
+                }
+                (true, "OrderStatus") => vec![
                     teaql_core::CompactRow::from_map(Record::from([
                         ("id".into(), teaql_core::Value::I64(1001)),
                         ("code".into(), teaql_core::Value::Text("NEW".into())),
@@ -1502,9 +1521,8 @@ mod tests {
                         ("id".into(), teaql_core::Value::I64(1002)),
                         ("code".into(), teaql_core::Value::Text("PAID".into())),
                     ])),
-                ]
-            } else {
-                vec![teaql_core::CompactRow::from_map(Record::new())]
+                ],
+                _ => vec![teaql_core::CompactRow::from_map(Record::new())],
             };
             Ok(QueryResult {
                 metadata: metadata(DataServiceOperation::Query, Some(rows.len()), None),
@@ -1541,21 +1559,26 @@ mod tests {
 
     impl QueryExecutor for WireFacetExecutor {
         async fn query(&self, request: QueryRequest) -> Result<QueryResult, Self::Error> {
-            let rows = if !request.query.group_by.is_empty() {
-                vec![teaql_core::CompactRow::from_map(Record::from([
-                    ("status_id".into(), teaql_core::Value::I64(1001)),
-                    ("__tfpFacetCount".into(), teaql_core::Value::I64(2)),
-                ]))]
-            } else if request.query.entity == "OrderStatus" {
-                vec![teaql_core::CompactRow::from_map(Record::from([
-                    ("id".into(), teaql_core::Value::I64(1001)),
-                    (
-                        "display_name".into(),
-                        teaql_core::Value::Text("New order".into()),
-                    ),
-                ]))]
-            } else {
-                Vec::new()
+            let rows = match (
+                request.query.group_by.is_empty(),
+                request.query.entity.as_str(),
+            ) {
+                (false, _) => {
+                    vec![teaql_core::CompactRow::from_map(Record::from([
+                        ("status_id".into(), teaql_core::Value::I64(1001)),
+                        ("__tfpFacetCount".into(), teaql_core::Value::I64(2)),
+                    ]))]
+                }
+                (true, "OrderStatus") => {
+                    vec![teaql_core::CompactRow::from_map(Record::from([
+                        ("id".into(), teaql_core::Value::I64(1001)),
+                        (
+                            "display_name".into(),
+                            teaql_core::Value::Text("New order".into()),
+                        ),
+                    ]))]
+                }
+                _ => Vec::new(),
             };
             Ok(QueryResult {
                 metadata: metadata(DataServiceOperation::Query, Some(rows.len()), None),
@@ -1574,8 +1597,11 @@ mod tests {
 
     impl QueryExecutor for MalformedFacetExecutor {
         async fn query(&self, request: QueryRequest) -> Result<QueryResult, Self::Error> {
-            let rows = if !request.query.group_by.is_empty() {
-                match self.0 {
+            let rows = match (
+                request.query.group_by.is_empty(),
+                request.query.entity.as_str(),
+            ) {
+                (false, _) => match self.0 {
                     MalformedFacetResult::MissingRelation => {
                         vec![teaql_core::CompactRow::from_map(Record::from([(
                             "__tfpFacetCount".into(),
@@ -1619,9 +1645,8 @@ mod tests {
                             ("__tfpFacetCount".into(), teaql_core::Value::U64(2)),
                         ]))]
                     }
-                }
-            } else if request.query.entity == "OrderStatus" {
-                match self.0 {
+                },
+                (true, "OrderStatus") => match self.0 {
                     MalformedFacetResult::MissingNestedId => {
                         vec![teaql_core::CompactRow::from_map(Record::from([(
                             "code".into(),
@@ -1632,9 +1657,8 @@ mod tests {
                         ("id".into(), teaql_core::Value::I64(1001)),
                         ("code".into(), teaql_core::Value::Text("NEW".into())),
                     ]))],
-                }
-            } else {
-                Vec::new()
+                },
+                _ => Vec::new(),
             };
             Ok(QueryResult {
                 metadata: metadata(DataServiceOperation::Query, Some(rows.len()), None),
@@ -1654,46 +1678,51 @@ mod tests {
     impl QueryExecutor for OverReturningExecutor {
         async fn query(&self, request: QueryRequest) -> Result<QueryResult, Self::Error> {
             let limit = governed_query_result_limit(&request.query) as usize;
-            let rows: Vec<teaql_core::CompactRow> = if !request.query.group_by.is_empty() {
-                let count = if matches!(self.0, OverReturningStage::Membership) {
-                    limit + 1
-                } else {
-                    1
-                };
-                (0..count)
-                    .map(|index| {
-                        teaql_core::CompactRow::from_map(Record::from([
-                            ("status_id".into(), teaql_core::Value::U64(index as u64 + 1)),
-                            ("__tfpFacetCount".into(), teaql_core::Value::U64(1)),
-                        ]))
-                    })
-                    .collect()
-            } else if request.query.entity == "OrderStatus" {
-                let count = if matches!(self.0, OverReturningStage::Nested) {
-                    limit + 1
-                } else {
-                    1
-                };
-                (0..count)
-                    .map(|index| {
-                        teaql_core::CompactRow::from_map(Record::from([
-                            ("id".into(), teaql_core::Value::U64(index as u64 + 1)),
-                            (
-                                "code".into(),
-                                teaql_core::Value::Text(format!("STATUS_{index}")),
-                            ),
-                        ]))
-                    })
-                    .collect()
-            } else {
-                let count = match self.0 {
-                    OverReturningStage::Outer => limit + 1,
-                    OverReturningStage::ExactOuterBoundary => limit,
-                    OverReturningStage::Membership | OverReturningStage::Nested => 0,
-                };
-                (0..count)
-                    .map(|_| teaql_core::CompactRow::from_map(Record::new()))
-                    .collect()
+            let rows: Vec<teaql_core::CompactRow> = match (
+                request.query.group_by.is_empty(),
+                request.query.entity.as_str(),
+            ) {
+                (false, _) => {
+                    let count = match self.0 {
+                        OverReturningStage::Membership => limit + 1,
+                        _ => 1,
+                    };
+                    (0..count)
+                        .map(|index| {
+                            teaql_core::CompactRow::from_map(Record::from([
+                                ("status_id".into(), teaql_core::Value::U64(index as u64 + 1)),
+                                ("__tfpFacetCount".into(), teaql_core::Value::U64(1)),
+                            ]))
+                        })
+                        .collect()
+                }
+                (true, "OrderStatus") => {
+                    let count = match self.0 {
+                        OverReturningStage::Nested => limit + 1,
+                        _ => 1,
+                    };
+                    (0..count)
+                        .map(|index| {
+                            teaql_core::CompactRow::from_map(Record::from([
+                                ("id".into(), teaql_core::Value::U64(index as u64 + 1)),
+                                (
+                                    "code".into(),
+                                    teaql_core::Value::Text(format!("STATUS_{index}")),
+                                ),
+                            ]))
+                        })
+                        .collect()
+                }
+                _ => {
+                    let count = match self.0 {
+                        OverReturningStage::Outer => limit + 1,
+                        OverReturningStage::ExactOuterBoundary => limit,
+                        OverReturningStage::Membership | OverReturningStage::Nested => 0,
+                    };
+                    (0..count)
+                        .map(|_| teaql_core::CompactRow::from_map(Record::new()))
+                        .collect()
+                }
             };
             Ok(QueryResult {
                 metadata: metadata(DataServiceOperation::Query, Some(rows.len()), None),
@@ -3461,22 +3490,21 @@ mod tests {
             .into_iter()
             .enumerate()
         {
-            let payload = if index == 1 {
-                json!({
+            let payload = match index {
+                1 => json!({
                     "entity":"CustomerOrder", "action":"Update", "id":42,
                     "expectedVersion":3,
                     "payload":{"longValue":value.to_string()},
                     "comment":"update exact Long"
-                })
-            } else {
-                json!({
+                }),
+                _ => json!({
                     "entity":"CustomerOrder", "action":"Create",
                     "payload":{
                         "longValue":value.to_string(),
                         "orderNumber":"9007199254740993"
                     },
                     "comment":"create exact Long"
-                })
+                }),
             };
             endpoint
                 .handle_mutation(&policy, payload)
@@ -3489,8 +3517,11 @@ mod tests {
             assert_eq!(ordinary.len(), 2);
             assert_eq!(guarded.len(), 1);
             for (request, expected) in ordinary.iter().zip([i64::MAX, 9_007_199_254_740_993]) {
-                let teaql_data_service::MutationCommand::Insert(insert) = &request.command else {
-                    panic!("expected insert");
+                let insert = match &request.command {
+                    teaql_data_service::MutationCommand::Insert(insert) => insert,
+                    _ => {
+                        panic!("expected insert");
+                    }
                 };
                 assert_eq!(
                     insert.values.get("long_value"),
@@ -3501,9 +3532,11 @@ mod tests {
                     Some(&teaql_core::Value::Text("9007199254740993".into()))
                 );
             }
-            let teaql_data_service::MutationCommand::Update(update) = &guarded[0].mutation.command
-            else {
-                panic!("expected update");
+            let update = match &guarded[0].mutation.command {
+                teaql_data_service::MutationCommand::Update(update) => update,
+                _ => {
+                    panic!("expected update");
+                }
             };
             assert_eq!(
                 update.values.get("long_value"),
@@ -3944,9 +3977,11 @@ mod tests {
         assert_eq!(guarded.len(), 3);
         let expected = teaql_core::Expr::eq("commerce_platform_id", 1_i64);
         assert!(guarded.iter().all(|request| request.guard == expected));
-        let teaql_data_service::MutationCommand::Update(update) = &guarded[0].mutation.command
-        else {
-            panic!("first request should be update");
+        let update = match &guarded[0].mutation.command {
+            teaql_data_service::MutationCommand::Update(update) => update,
+            _ => {
+                panic!("first request should be update");
+            }
         };
         assert_eq!(update.values.get("order_number"), Some(&"O-42".into()));
         assert!(update.values.get("commerce_platform_id").is_none());
@@ -3976,8 +4011,11 @@ mod tests {
                 .is_empty()
         );
         let ordinary = mutations.ordinary.lock().expect("ordinary mutations");
-        let teaql_data_service::MutationCommand::Insert(insert) = &ordinary[0].command else {
-            panic!("create should use insert");
+        let insert = match &ordinary[0].command {
+            teaql_data_service::MutationCommand::Insert(insert) => insert,
+            _ => {
+                panic!("create should use insert");
+            }
         };
         assert_eq!(insert.values.get("order_number"), Some(&"O-1".into()));
         assert_eq!(

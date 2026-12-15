@@ -153,15 +153,14 @@ pub(crate) fn sql_entry(entry: &SqlLogEntry, allow: bool) -> SqlLogEntry {
         || entry
             .debug_sql
             .starts_with("-- TeaQL DEBUG PLAINTEXT; EXPLICIT OPT-IN");
-    let alternative = if was_debug {
-        entry
+    let alternative = match was_debug {
+        true => entry
             .log_context
             .projection_state
             .get::<SafeSqlProjection>()
             .filter(|state| state.fingerprint == sql_fingerprint(entry))
-            .map(|state| &state.safe)
-    } else {
-        None
+            .map(|state| &state.safe),
+        false => None,
     };
     if !allow && let Some(safe) = alternative {
         return safe.clone();
@@ -212,10 +211,9 @@ fn sql_entry_inner(entry: &SqlLogEntry, allow: bool, hide_intent: bool) -> SqlLo
     let mut secrets = Vec::new();
     let mut masked = Vec::with_capacity(entry.params.len());
     for (index, value) in entry.params.iter().enumerate() {
-        let policy = if invalid_policies || invalid_masks {
-            Policy::Unknown
-        } else {
-            policies.get(index).copied().unwrap_or_default()
+        let policy = match invalid_policies || invalid_masks {
+            true => Policy::Unknown,
+            false => policies.get(index).copied().unwrap_or_default(),
         };
         let already_masked = !invalid_masks
             && entry.log_context.mode.is_some()
@@ -263,7 +261,13 @@ fn sql_entry_inner(entry: &SqlLogEntry, allow: bool, hide_intent: bool) -> SqlLo
     result.log_context.request_trace_chain.clear();
     result.log_context.intent_redactions.clear();
     result.log_context.masked_parameters = masked;
-    result.log_context.mode = Some(if allow { "debug_plaintext" } else { "safe" }.into());
+    result.log_context.mode = Some(
+        match allow {
+            true => "debug_plaintext",
+            false => "safe",
+        }
+        .into(),
+    );
     let rendered = (|| {
         if entry.log_context.omission_reason.is_some() {
             return Err("previously omitted SQL");
@@ -295,20 +299,20 @@ fn sql_entry_inner(entry: &SqlLogEntry, allow: bool, hide_intent: bool) -> SqlLo
         })
     })();
     let has_masked = result.log_context.masked_parameters.iter().any(|v| *v);
-    let mode = if allow {
-        "DEBUG PLAINTEXT; EXPLICIT OPT-IN"
-    } else {
-        "SAFE"
+    let mode = match allow {
+        true => "DEBUG PLAINTEXT; EXPLICIT OPT-IN",
+        false => "SAFE",
     };
     match rendered {
         Ok(sql) => {
             result.log_context.omission_reason = None;
             result.debug_sql = format!(
                 "-- TeaQL {mode}{}\n{sql}",
-                if has_masked {
-                    "; MASKED; NOT REPLAYABLE"
-                } else {
-                    ""
+                match has_masked {
+                    true => {
+                        "; MASKED; NOT REPLAYABLE"
+                    }
+                    false => "",
                 }
             );
         }
@@ -419,15 +423,20 @@ fn sql_entry_inner(entry: &SqlLogEntry, allow: bool, hide_intent: bool) -> SqlLo
         .map(|n| (n as u64, "returned"))
         .or_else(|| entry.affected_rows.map(|n| (n, "affected")));
     if let Some((count, verb)) = count_summary {
-        if [
-            format!("{count} row {verb}"),
-            format!("{count} rows {verb}"),
-        ]
-        .contains(&entry.result_summary)
-        {
-            result.result_summary.clone_from(&entry.result_summary);
-        } else if hide_intent {
-            result.result_summary = format!("{count} rows {verb}");
+        match &entry.result_summary {
+            summary
+                if [
+                    format!("{count} row {verb}"),
+                    format!("{count} rows {verb}"),
+                ]
+                .contains(summary) =>
+            {
+                result.result_summary.clone_from(&entry.result_summary);
+            }
+            _ if hide_intent => {
+                result.result_summary = format!("{count} rows {verb}");
+            }
+            _ => (),
         }
     }
     result
@@ -749,12 +758,15 @@ mod tests {
             assert!(!safe.contains("Parameterized SQL:"));
             assert!(safe.contains("NOT REPLAYABLE"));
             let sql_diagnostic = std::fs::read_to_string(&sql).unwrap_or_default();
-            if ack == Some(ACK) {
-                assert!(sql_diagnostic.contains("DEBUG PLAINTEXT; EXPLICIT OPT-IN"));
-                assert!(sql_diagnostic.contains("name = 'PRIVATE-CUSTOMER'"));
-                assert!(!sql_diagnostic.contains("TOKEN-CANARY"));
-            } else {
-                assert!(sql_diagnostic.is_empty());
+            match ack == Some(ACK) {
+                true => {
+                    assert!(sql_diagnostic.contains("DEBUG PLAINTEXT; EXPLICIT OPT-IN"));
+                    assert!(sql_diagnostic.contains("name = 'PRIVATE-CUSTOMER'"));
+                    assert!(!sql_diagnostic.contains("TOKEN-CANARY"));
+                }
+                false => {
+                    assert!(sql_diagnostic.is_empty());
+                }
             }
             let diagnostic = format!(
                 "{}{}",

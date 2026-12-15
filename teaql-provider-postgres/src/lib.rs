@@ -39,8 +39,11 @@ impl PostgresDialect {
     /// partial `WHERE version > 0` index for a generic prepared plan whose
     /// version predicate is parameterized.
     fn relation_index_specs(&self, entity: &EntityDescriptor) -> Vec<PostgresRelationIndexSpec> {
-        let Some(id_property) = entity.id_property() else {
-            return Vec::new();
+        let id_property = match entity.id_property() {
+            Some(id_property) => id_property,
+            _ => {
+                return Vec::new();
+            }
         };
         let mut indexed_columns = HashSet::new();
         let mut specs = Vec::new();
@@ -52,8 +55,11 @@ impl PostgresDialect {
             if relation.many || relation.local_key == id_property.name {
                 continue;
             }
-            let Some(foreign_key_property) = entity.property_by_name(&relation.local_key) else {
-                continue;
+            let foreign_key_property = match entity.property_by_name(&relation.local_key) {
+                Some(foreign_key_property) => foreign_key_property,
+                _ => {
+                    continue;
+                }
             };
             if !indexed_columns.insert(foreign_key_property.column_name.as_str()) {
                 continue;
@@ -153,10 +159,9 @@ impl SqlDialect for PostgresDialect {
 
     fn quote_result_alias(&self, alias: &str) -> String {
         if alias.chars().any(|ch| ch.is_ascii_uppercase() || ch == '"') {
-            format!("\"{}\"", alias.replace('"', "\"\""))
-        } else {
-            self.quote_ident(alias)
+            return format!("\"{}\"", alias.replace('"', "\"\""));
         }
+        self.quote_ident(alias)
     }
 
     fn schema_setup_sqls(&self) -> &'static [&'static str] {
@@ -178,10 +183,9 @@ impl SqlDialect for PostgresDialect {
                     .join(", ");
                 format!(
                     "{} {} ON {} ({columns})",
-                    if spec.unique {
-                        "CREATE UNIQUE INDEX IF NOT EXISTS"
-                    } else {
-                        "CREATE INDEX IF NOT EXISTS"
+                    match spec.unique {
+                        true => "CREATE UNIQUE INDEX IF NOT EXISTS",
+                        false => "CREATE INDEX IF NOT EXISTS",
                     },
                     self.quote_ident(&spec.name),
                     self.quote_ident(&spec.table)
@@ -234,15 +238,18 @@ impl SqlDialect for PostgresDialect {
     ) -> Result<String, SqlCompileError> {
         match op {
             BinaryOp::InLarge | BinaryOp::NotInLarge => {
-                let Expr::Value(Value::List(values)) = right else {
-                    let lhs = self.compile_expr(entity, left, params)?;
-                    let rhs = self.compile_expr(entity, right, params)?;
-                    let operator = match op {
-                        BinaryOp::InLarge => "= ANY",
-                        BinaryOp::NotInLarge => "<> ALL",
-                        _ => unreachable!(),
-                    };
-                    return Ok(format!("({lhs} {operator} ({rhs}))"));
+                let values = match right {
+                    Expr::Value(Value::List(values)) => values,
+                    _ => {
+                        let lhs = self.compile_expr(entity, left, params)?;
+                        let rhs = self.compile_expr(entity, right, params)?;
+                        let operator = match op {
+                            BinaryOp::InLarge => "= ANY",
+                            BinaryOp::NotInLarge => "<> ALL",
+                            _ => unreachable!(),
+                        };
+                        return Ok(format!("({lhs} {operator} ({rhs}))"));
+                    }
                 };
                 if values.is_empty() {
                     return Err(SqlCompileError::EmptyInList);
@@ -357,8 +364,8 @@ pub enum MutationExecutorError {
 impl std::fmt::Display for MutationExecutorError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Driver(err) => {
-                if let Some(db_error) = err.as_db_error() {
+            Self::Driver(err) => match err.as_db_error() {
+                Some(db_error) => {
                     write!(
                         f,
                         "postgres SQLSTATE {}: {}",
@@ -369,10 +376,9 @@ impl std::fmt::Display for MutationExecutorError {
                         write!(f, "; constraint={constraint}")?;
                     }
                     Ok(())
-                } else {
-                    err.fmt(f)
                 }
-            }
+                _ => err.fmt(f),
+            },
             Self::Pool(err) => write!(f, "postgres pool error: {err}"),
             Self::SqlCompile(err) => err.fmt(f),
             Self::UnsupportedValue(kind) => {
@@ -634,20 +640,24 @@ impl PgMutationExecutor {
         client.execute(&id_space_sql, &[]).await?;
 
         for entity in entities {
-            if !Self::table_exists(client, &entity.table_name).await? {
-                let sql = dialect.compile_create_table(entity)?;
-                client.execute(&sql, &[]).await?;
-            } else {
-                let existing_columns = Self::table_columns(client, &entity.table_name).await?;
-                for property in &entity.properties {
-                    let bare_column = strip_identifier_quotes(&property.column_name).to_lowercase();
-                    if let Some(actual) = existing_columns.get(&bare_column) {
-                        ensure_postgres_column_compatibility(entity, property, actual)?;
-                        continue;
-                    }
-                    Self::ensure_required_column_can_be_added(client, entity, property).await?;
-                    let sql = dialect.compile_add_column(entity, property)?;
+            match !Self::table_exists(client, &entity.table_name).await? {
+                true => {
+                    let sql = dialect.compile_create_table(entity)?;
                     client.execute(&sql, &[]).await?;
+                }
+                false => {
+                    let existing_columns = Self::table_columns(client, &entity.table_name).await?;
+                    for property in &entity.properties {
+                        let bare_column =
+                            strip_identifier_quotes(&property.column_name).to_lowercase();
+                        if let Some(actual) = existing_columns.get(&bare_column) {
+                            ensure_postgres_column_compatibility(entity, property, actual)?;
+                            continue;
+                        }
+                        Self::ensure_required_column_can_be_added(client, entity, property).await?;
+                        let sql = dialect.compile_add_column(entity, property)?;
+                        client.execute(&sql, &[]).await?;
+                    }
                 }
             }
 
@@ -669,24 +679,26 @@ impl PgMutationExecutor {
         // descriptor registration order does not affect schema creation.
         for entity in entities {
             for relation in &entity.relations {
-                let Some(target) = entities
+                let target = match entities
                     .iter()
                     .copied()
                     .find(|candidate| candidate.name == relation.target_entity)
-                else {
-                    // A module may intentionally reference an entity supplied by
-                    // another module or service. That remains a logical relation.
-                    continue;
+                {
+                    Some(target) => target,
+                    _ => {
+                        // A module may intentionally reference an entity supplied by
+                        // another module or service. That remains a logical relation.
+                        continue;
+                    }
                 };
                 if entity.data_service != target.data_service {
                     // Cross-data-source relations cannot be represented by a
                     // database-local foreign-key constraint.
                     continue;
                 }
-                let (source, source_key, referenced, referenced_key) = if relation.many {
-                    (target, &relation.foreign_key, *entity, &relation.local_key)
-                } else {
-                    (*entity, &relation.local_key, target, &relation.foreign_key)
+                let (source, source_key, referenced, referenced_key) = match relation.many {
+                    true => (target, &relation.foreign_key, *entity, &relation.local_key),
+                    false => (*entity, &relation.local_key, target, &relation.foreign_key),
                 };
                 let source_property = source.property_by_name(source_key).ok_or_else(|| {
                     MutationExecutorError::Bind(format!(
@@ -754,11 +766,14 @@ impl PgMutationExecutor {
                 &[&table, &index],
             )
             .await?;
-        let Some(row) = rows.first() else {
-            return Err(MutationExecutorError::Bind(format!(
-                "PostgreSQL declared index missing after installation: table={}, index={}",
-                spec.table, spec.name
-            )));
+        let row = match rows.first() {
+            Some(row) => row,
+            _ => {
+                return Err(MutationExecutorError::Bind(format!(
+                    "PostgreSQL declared index missing after installation: table={}, index={}",
+                    spec.table, spec.name
+                )));
+            }
         };
         let valid: bool = row.try_get(0)?;
         let ready: bool = row.try_get(1)?;
@@ -814,7 +829,10 @@ impl PgMutationExecutor {
             "PostgreSQL declared index has incompatible shape: table={}, index={}, expected={} full/valid btree({}) with ascending default keys, actual=unique={unique}, method={method}, keys={key_count}/{total_columns}, columns={first:?}/{second:?}, desc={first_desc}/{second_desc}, nulls_first={first_nulls_first}/{second_nulls_first}, default_opclass={first_default_opclass:?}/{second_default_opclass:?}, default_collation={first_default_collation:?}/{second_default_collation:?}, full={unfiltered}, direct={direct}, valid={valid}, ready={ready}; drop or rename the conflicting index before retrying",
             spec.table,
             spec.name,
-            if spec.unique { "unique" } else { "non-unique" },
+            match spec.unique {
+                true => "unique",
+                false => "non-unique",
+            },
             spec.columns.join(", ")
         )))
     }
@@ -859,11 +877,14 @@ impl PgMutationExecutor {
                 &[&table, &index],
             )
             .await?;
-        let Some(row) = rows.first() else {
-            return Err(MutationExecutorError::Bind(format!(
-                "ensure schema relation index missing after installation: table={}, index={}",
-                spec.table, spec.name
-            )));
+        let row = match rows.first() {
+            Some(row) => row,
+            _ => {
+                return Err(MutationExecutorError::Bind(format!(
+                    "ensure schema relation index missing after installation: table={}, index={}",
+                    spec.table, spec.name
+                )));
+            }
         };
         let valid: bool = row.try_get(0)?;
         let ready: bool = row.try_get(1)?;
@@ -1248,13 +1269,16 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn live_query_and_mutation_logs_mask_field_values_when_configured() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            assert!(
-                !std::env::var("TEAQL_REQUIRE_LIVE_DB")
-                    .is_ok_and(|flag| flag.eq_ignore_ascii_case("true")),
-                "TEAQL_TEST_POSTGRES_URL is required for live provider tests"
-            );
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                assert!(
+                    !std::env::var("TEAQL_REQUIRE_LIVE_DB")
+                        .is_ok_and(|flag| flag.eq_ignore_ascii_case("true")),
+                    "TEAQL_TEST_POSTGRES_URL is required for live provider tests"
+                );
+                return;
+            }
         };
         let _guard = LIVE_SCHEMA_FIXTURE_LOCK.lock().await;
         let pool = configured_pool(url);
@@ -1396,8 +1420,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn context_schema_rejects_provider_owned_bootstrap_graphs_when_configured() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let _guard = LIVE_SCHEMA_FIXTURE_LOCK.lock().await;
         let pool = configured_pool(url);
@@ -1455,8 +1482,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn streams_from_real_postgres_when_configured() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = configured_pool(url);
         let executor = PgMutationExecutor::new(pool);
@@ -1477,8 +1507,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn transaction_commit_and_rollback_use_one_connection_when_configured() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let executor = PgMutationExecutor::new(configured_pool(url));
         for sql in [
@@ -1535,8 +1568,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn boolean_roundtrips_real_postgres_when_configured() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let mut config = deadpool_postgres::Config::new();
         config.url = Some(url);
@@ -1607,8 +1643,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn generic_null_binds_across_postgres_column_types_when_configured() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let executor = PgMutationExecutor::new(configured_pool(url));
         for sql in [
@@ -1654,8 +1693,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn teaql_long_binds_to_legacy_postgres_int4_scalars_and_arrays() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = configured_pool(url);
         let executor = PgMutationExecutor::new(pool);
@@ -1722,8 +1764,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn topn_012_ensure_schema_creates_relation_index_idempotently() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let _schema_guard = LIVE_SCHEMA_FIXTURE_LOCK.lock().await;
         let pool = configured_pool(url);
@@ -1771,8 +1816,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn ensure_schema_rejects_wrong_shape_behind_declared_index_name() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = configured_pool(url);
         let client = pool.get().await.unwrap();
@@ -1860,8 +1908,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn ensure_schema_uses_bounded_stable_declared_index_names() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = configured_pool(url);
         let client = pool.get().await.unwrap();
@@ -1929,8 +1980,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn ensure_schema_rejects_wrong_shape_behind_relation_index_name() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = configured_pool(url);
         let client = pool.get().await.unwrap();
@@ -2061,8 +2115,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn ensure_schema_rejects_incompatible_existing_column_type() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = configured_pool(url);
         let client = pool.get().await.unwrap();
@@ -2110,8 +2167,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn ensure_schema_accepts_covering_shapes_and_rejects_narrower_postgres_columns() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = configured_pool(url);
         let client = pool.get().await.unwrap();
@@ -2192,8 +2252,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn ensure_schema_rejects_incompatible_existing_column_nullability() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = configured_pool(url);
         let client = pool.get().await.unwrap();
@@ -2239,8 +2302,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn required_column_evolution_has_no_postgres_magic_default() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = configured_pool(url);
         let client = pool.get().await.unwrap();
@@ -2334,8 +2400,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn concurrent_schema_evolution_is_idempotent_when_configured() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = configured_pool(url);
         let client = pool.get().await.unwrap();
@@ -2396,8 +2465,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn concurrent_blank_schema_creation_is_idempotent_when_configured() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let _schema_guard = LIVE_SCHEMA_FIXTURE_LOCK.lock().await;
         let pool = configured_pool(url);
@@ -2451,8 +2523,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn ensure_schema_creates_foreign_key_once_by_semantics() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let _schema_guard = LIVE_SCHEMA_FIXTURE_LOCK.lock().await;
         let pool = configured_pool(url);
@@ -2528,8 +2603,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn ensure_schema_reports_colliding_foreign_key_name_before_add_constraint() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = configured_pool(url);
         let client = pool.get().await.unwrap();
@@ -2586,8 +2664,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn ensure_schema_rejects_unvalidated_or_deferrable_existing_foreign_key() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = configured_pool(url);
         let client = pool.get().await.unwrap();
@@ -2666,8 +2747,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn ensure_schema_keeps_cross_datasource_and_external_relations_logical() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = configured_pool(url);
         let client = pool.get().await.unwrap();
@@ -2733,8 +2817,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn postgres_id_space_is_safe_across_concurrent_generators() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = configured_pool(url);
         let table = format!(
@@ -2778,8 +2865,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn postgres_id_space_overflow_reports_safe_actionable_context() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = configured_pool(url);
         let table = format!(
@@ -2817,8 +2907,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn temporal_debug_sql_matches_real_postgres_when_configured() {
-        let Ok(url) = std::env::var("TEAQL_TEST_POSTGRES_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_POSTGRES_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let mut config = deadpool_postgres::Config::new();
         config.url = Some(url);
@@ -2991,19 +3084,19 @@ impl PgIdSpaceGenerator {
                         ))
                     });
                 }
-            } else {
-                match client.execute(&insert_sql, &[&entity]).await {
-                    Ok(1) => return Ok(1),
-                    Ok(changed) => {
-                        return Err(MutationExecutorError::Bind(format!(
-                            "PostgreSQL ID provider insert for ID space {entity} in table {} changed {changed} rows on optimistic-lock attempt {attempt}",
-                            self.table_name
-                        )));
-                    }
-                    Err(error) => {
-                        if client.query_opt(&select_sql, &[&entity]).await?.is_none() {
-                            return Err(error.into());
-                        }
+                continue;
+            }
+            match client.execute(&insert_sql, &[&entity]).await {
+                Ok(1) => return Ok(1),
+                Ok(changed) => {
+                    return Err(MutationExecutorError::Bind(format!(
+                        "PostgreSQL ID provider insert for ID space {entity} in table {} changed {changed} rows on optimistic-lock attempt {attempt}",
+                        self.table_name
+                    )));
+                }
+                Err(error) => {
+                    if client.query_opt(&select_sql, &[&entity]).await?.is_none() {
+                        return Err(error.into());
                     }
                 }
             }
@@ -3111,10 +3204,9 @@ fn quote_ident(ident: &str) -> String {
 fn postgres_stored_ident(ident: &str) -> String {
     let quoted = quote_ident(ident);
     if quoted.starts_with('"') {
-        strip_identifier_quotes(&quoted).to_owned()
-    } else {
-        strip_identifier_quotes(&quoted).to_ascii_lowercase()
+        return strip_identifier_quotes(&quoted).to_owned();
     }
+    strip_identifier_quotes(&quoted).to_ascii_lowercase()
 }
 
 /// Strip wrapping identifier quotes from a SQL identifier so that bare column
@@ -3189,10 +3281,9 @@ impl tokio_postgres::types::ToSql for PgTimestamp {
         out: &mut bytes::BytesMut,
     ) -> Result<tokio_postgres::types::IsNull, Box<dyn std::error::Error + Sync + Send>> {
         if *ty == tokio_postgres::types::Type::TIMESTAMP {
-            self.0.naive_utc().to_sql(ty, out)
-        } else {
-            self.0.to_sql(ty, out)
+            return self.0.naive_utc().to_sql(ty, out);
         }
+        self.0.to_sql(ty, out)
     }
 
     fn accepts(ty: &tokio_postgres::types::Type) -> bool {
@@ -3332,8 +3423,11 @@ fn bind_pg(args: &mut PgArgs, value: &Value) -> Result<(), MutationExecutorError
 }
 
 fn bind_pg_list(args: &mut PgArgs, values: &[Value]) -> Result<(), MutationExecutorError> {
-    let Some(first) = values.first() else {
-        return Err(MutationExecutorError::UnsupportedValue("empty list"));
+    let first = match values.first() {
+        Some(first) => first,
+        _ => {
+            return Err(MutationExecutorError::UnsupportedValue("empty list"));
+        }
     };
     match first {
         Value::Bool(_) => {

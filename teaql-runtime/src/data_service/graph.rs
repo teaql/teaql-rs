@@ -96,10 +96,10 @@ fn resolve_trace_chain(
     specific: Vec<teaql_core::TraceNode>,
     fallback: &[teaql_core::TraceNode],
 ) -> Vec<teaql_core::TraceNode> {
-    match specific.is_empty() {
-        true => fallback.to_vec(),
-        false => specific,
+    if specific.is_empty() {
+        return fallback.to_vec();
     }
+    specific
 }
 
 impl<'a, E> EntityDataService<'a, E>
@@ -295,10 +295,13 @@ where
         &self,
         plan: GraphMutationPlan,
     ) -> Result<GraphNode, DataServiceError<E::Error>> {
-        let Some(mut root) = plan.planned_root else {
-            return Err(DataServiceError::Runtime(RuntimeError::Graph(
-                "graph mutation plan has no planned root".to_owned(),
-            )));
+        let mut root = match plan.planned_root {
+            Some(root) => root,
+            _ => {
+                return Err(DataServiceError::Runtime(RuntimeError::Graph(
+                    "graph mutation plan has no planned root".to_owned(),
+                )));
+            }
         };
 
         for batch in plan.batches {
@@ -580,20 +583,17 @@ where
             let is_create_op = node.operation == GraphOperation::Create
                 || (parent_is_create && node.operation == GraphOperation::Upsert);
 
-            let is_update = match is_create_op {
-                true => false,
-                false => match (id_property.as_ref(), id.as_ref()) {
-                    (Some(id_property), Some(id)) => self
-                        .fetch_graph_current_row_internal(
-                            &node.entity,
-                            &id_property.name,
-                            id,
-                            active_scope.map(|s| s.to_trace_chain()).unwrap_or_default(),
-                        )
-                        .await?
-                        .is_some(),
-                    _ => false,
-                },
+            let is_update = match (id_property.as_ref(), id.as_ref()) {
+                (Some(id_property), Some(id)) if !is_create_op => self
+                    .fetch_graph_current_row_internal(
+                        &node.entity,
+                        &id_property.name,
+                        id,
+                        active_scope.map(|s| s.to_trace_chain()).unwrap_or_default(),
+                    )
+                    .await?
+                    .is_some(),
+                _ => false,
             };
             if !is_update {
                 if let Some(id_property) = id_property.as_ref() {
@@ -613,21 +613,15 @@ where
                     }
                 }
                 ensure_initial_version(&mut node.values, descriptor);
-                crate::data_service::helpers::ensure_timestamps(
-                    &mut node.values,
-                    descriptor,
-                    true,
-                    self.data_service.metadata.context,
-                );
-            } else {
-                crate::data_service::helpers::ensure_timestamps(
-                    &mut node.values,
-                    descriptor,
-                    false,
-                    self.data_service.metadata.context,
-                );
             }
-            let update_fields = if is_update {
+            crate::data_service::helpers::ensure_timestamps(
+                &mut node.values,
+                descriptor,
+                !is_update,
+                self.data_service.metadata.context,
+            );
+            let mut update_fields = Vec::new();
+            if is_update {
                 let mut excluded = Vec::new();
                 if let Some(id_property) = id_property.as_ref() {
                     excluded.push(id_property.name.clone());
@@ -639,10 +633,8 @@ where
                 if let Some(dirty) = &node.dirty_fields {
                     fields.retain(|f| dirty.contains(f));
                 }
-                fields
-            } else {
-                Default::default()
-            };
+                update_fields = fields;
+            }
 
             // Build the TraceScopeToken for this node (only if it has a comment).
             // This is an Arc-linked persistent list: zero-copy, O(1) creation.
@@ -744,10 +736,11 @@ where
                         relation: name.clone(),
                     })
                 })?;
-                match relation.many {
-                    true => many_relations.push((name, relation.clone(), children)),
-                    false => one_relations.push((name, relation.clone(), children)),
+                if relation.many {
+                    many_relations.push((name, relation.clone(), children));
+                    continue;
                 }
+                one_relations.push((name, relation.clone(), children));
             }
 
             for (name, relation, children) in one_relations {
@@ -942,21 +935,27 @@ where
                 .context
                 .require_entity(&node.entity)
                 .map_err(DataServiceError::Runtime)?;
-            let Some(id_property) = descriptor.id_property() else {
-                return Err(DataServiceError::Runtime(RuntimeError::Graph(format!(
-                    "entity {} has no id property for graph upsert",
-                    node.entity
-                ))));
+            let id_property = match descriptor.id_property() {
+                Some(id_property) => id_property,
+                _ => {
+                    return Err(DataServiceError::Runtime(RuntimeError::Graph(format!(
+                        "entity {} has no id property for graph upsert",
+                        node.entity
+                    ))));
+                }
             };
-            let Some(id) = node
+            let id = match node
                 .values
                 .get(&id_property.name)
                 .filter(|value| !is_unassigned_id_value(value))
                 .cloned()
-            else {
-                // Strip comment to prevent duplicate scope — already captured in active_scope
-                node.comment = None;
-                return self.insert_graph_node_scoped(node, active_scope).await;
+            {
+                Some(id) => id,
+                _ => {
+                    // Strip comment to prevent duplicate scope — already captured in active_scope
+                    node.comment = None;
+                    return self.insert_graph_node_scoped(node, active_scope).await;
+                }
             };
 
             if node.operation == GraphOperation::Create
@@ -983,10 +982,11 @@ where
                         relation: name.clone(),
                     })
                 })?;
-                match relation.many {
-                    true => many_relations.push((name, relation.clone(), children)),
-                    false => one_relations.push((name, relation.clone(), children)),
+                if relation.many {
+                    many_relations.push((name, relation.clone(), children));
+                    continue;
                 }
+                one_relations.push((name, relation.clone(), children));
             }
 
             for (name, relation, children) in one_relations {
@@ -1330,9 +1330,12 @@ where
                 }
                 continue;
             }
-            let Some(relation) = descriptor.relation_by_name(&field) else {
-                node.values.insert(field, value);
-                continue;
+            let relation = match descriptor.relation_by_name(&field) {
+                Some(relation) => relation,
+                _ => {
+                    node.values.insert(field, value);
+                    continue;
+                }
             };
 
             match value {
@@ -1347,11 +1350,14 @@ where
                 Value::List(values) => {
                     let children = node.relations.entry(field.clone()).or_default();
                     for value in values {
-                        let Value::Object(record) = value else {
-                            return Err(RuntimeError::Graph(format!(
-                                "relation {}.{} expects object children, got {:?}",
-                                entity, field, value
-                            )));
+                        let record = match value {
+                            Value::Object(record) => record,
+                            _ => {
+                                return Err(RuntimeError::Graph(format!(
+                                    "relation {}.{} expects object children, got {:?}",
+                                    entity, field, value
+                                )));
+                            }
                         };
                         children.push(
                             self.graph_node_from_values(&relation.target_entity, record.into())?,
@@ -1568,15 +1574,21 @@ where
                 .metadata
                 .context
                 .require_entity(source.entity.as_ref())?;
-            let Some(values) = changes.get(source) else {
-                continue;
+            let values = match changes.get(source) {
+                Some(values) => values,
+                _ => {
+                    continue;
+                }
             };
             for relation in &descriptor.relations {
-                let Some(source_value) = values
+                let source_value = match values
                     .get(&relation.local_key)
                     .filter(|value| !matches!(value, Value::Null | Value::TypedNull(_)))
-                else {
-                    continue;
+                {
+                    Some(source_value) => source_value,
+                    _ => {
+                        continue;
+                    }
                 };
 
                 for target in keys
@@ -1592,9 +1604,9 @@ where
                     }
                     if relation.many {
                         add_dependency(source, target, &mut incoming, &mut outgoing);
-                    } else {
-                        add_dependency(target, source, &mut incoming, &mut outgoing);
+                        continue;
                     }
+                    add_dependency(target, source, &mut incoming, &mut outgoing);
                 }
             }
         }
@@ -1651,35 +1663,41 @@ where
         let mut bindings = std::collections::BTreeMap::<(crate::EntityKey, String), Value>::new();
         for descriptor in self.data_service.metadata.context.all_entities() {
             for relation in &descriptor.relations {
-                let (referencing_entity, referencing_field, referenced_entity) =
-                    if relation.many && relation.local_key == "id" {
-                        (
-                            &relation.target_entity,
-                            &relation.foreign_key,
-                            &descriptor.name,
-                        )
-                    } else if !relation.many && relation.foreign_key == "id" {
-                        (
-                            &descriptor.name,
-                            &relation.local_key,
-                            &relation.target_entity,
-                        )
-                    } else {
+                let (referencing_entity, referencing_field, referenced_entity) = match relation.many
+                {
+                    true if relation.local_key == "id" => (
+                        &relation.target_entity,
+                        &relation.foreign_key,
+                        &descriptor.name,
+                    ),
+                    false if relation.foreign_key == "id" => (
+                        &descriptor.name,
+                        &relation.local_key,
+                        &relation.target_entity,
+                    ),
+                    _ => {
                         continue;
-                    };
+                    }
+                };
                 for (key, record) in changes
                     .iter()
                     .filter(|(key, _)| key.entity.as_ref() == referencing_entity)
                 {
-                    let Some(value) = record
+                    let value = match record
                         .get(referencing_field)
                         .filter(|value| !matches!(value, Value::Null | Value::TypedNull(_)))
-                    else {
-                        continue;
+                    {
+                        Some(value) => value,
+                        _ => {
+                            continue;
+                        }
                     };
                     let reference = crate::EntityKey::new(referenced_entity.clone(), value.clone());
-                    let Some(allocated) = assigned.get(&reference) else {
-                        continue;
+                    let allocated = match assigned.get(&reference) {
+                        Some(allocated) => allocated,
+                        _ => {
+                            continue;
+                        }
                     };
                     let binding = (key.clone(), referencing_field.clone());
                     if let Some(previous) = bindings.insert(binding, allocated.clone())
@@ -1884,39 +1902,41 @@ where
                         my_trace,
                     )
                     .await?;
-                if current_row.is_none() {
-                    is_new = true;
-                } else if descriptor.version_property().is_some()
-                    && root.get_original_version(key).is_none()
-                {
-                    return Err(DataServiceError::Runtime(RuntimeError::Graph(format!(
-                        "cannot update {}({:?}) without its loaded original version; load the full entity before mutation",
-                        key.entity, key.id
-                    ))));
+                match &current_row {
+                    None => {
+                        is_new = true;
+                    }
+                    Some(_)
+                        if descriptor.version_property().is_some()
+                            && root.get_original_version(key).is_none() =>
+                    {
+                        return Err(DataServiceError::Runtime(RuntimeError::Graph(format!(
+                            "cannot update {}({:?}) without its loaded original version; load the full entity before mutation",
+                            key.entity, key.id
+                        ))));
+                    }
+                    _ => (),
                 }
             }
 
-            match is_new {
-                true => {
-                    insert_batches
-                        .entry(key.entity.to_string())
-                        .or_default()
-                        .push(key.clone());
-                }
-                false => {
-                    // Slot and named fields iterate in the legacy lexical order.
-                    // The command may append update_time and version after grouping.
-                    let mut fields = Vec::with_capacity(record.len() + 2);
-                    fields.extend(record.fields().map(|(field, _)| field));
-                    update_batches
-                        .entry(UpdateBatchKey {
-                            entity: key.entity.to_string(),
-                            fields,
-                        })
-                        .or_default()
-                        .push(key.clone());
-                }
+            if is_new {
+                insert_batches
+                    .entry(key.entity.to_string())
+                    .or_default()
+                    .push(key.clone());
+                continue;
             }
+            // Slot and named fields iterate in the legacy lexical order.
+            // The command may append update_time and version after grouping.
+            let mut fields = Vec::with_capacity(record.len() + 2);
+            fields.extend(record.fields().map(|(field, _)| field));
+            update_batches
+                .entry(UpdateBatchKey {
+                    entity: key.entity.to_string(),
+                    fields,
+                })
+                .or_default()
+                .push(key.clone());
         }
 
         let ordered_insert_keys = self
@@ -2012,9 +2032,9 @@ where
                 && *batch_entity == entity
             {
                 keys.push(key);
-            } else {
-                ordered_insert_batches.push((entity, vec![key]));
+                continue;
             }
+            ordered_insert_batches.push((entity, vec![key]));
         }
 
         let mut prepared_insert_batches = Vec::new();

@@ -269,15 +269,17 @@ impl Expr {
         Self::binary(Self::column(left_column), op, Self::column(right_column))
     }
 
+    fn membership_operator(count: usize, regular: BinaryOp, large: BinaryOp) -> BinaryOp {
+        if count > Self::LARGE_IN_THRESHOLD {
+            return large;
+        }
+        regular
+    }
     pub fn in_list(column: impl Into<String>, values: impl IntoIterator<Item = Value>) -> Self {
         let values = values.into_iter().collect::<Vec<_>>();
         Self::binary(
             Self::column(column),
-            if values.len() > Self::LARGE_IN_THRESHOLD {
-                BinaryOp::InLarge
-            } else {
-                BinaryOp::In
-            },
+            Self::membership_operator(values.len(), BinaryOp::In, BinaryOp::InLarge),
             Self::Value(Value::List(values)),
         )
     }
@@ -286,11 +288,7 @@ impl Expr {
         let values = values.into_iter().collect::<Vec<_>>();
         Self::binary(
             Self::column(column),
-            if values.len() > Self::LARGE_IN_THRESHOLD {
-                BinaryOp::NotInLarge
-            } else {
-                BinaryOp::NotIn
-            },
+            Self::membership_operator(values.len(), BinaryOp::NotIn, BinaryOp::NotInLarge),
             Self::Value(Value::List(values)),
         )
     }

@@ -25,8 +25,11 @@ pub(crate) fn register(connection: &Connection) -> Result<()> {
         }
     })?;
     connection.create_scalar_function("teaql_decimal_valid", 1, FLAGS, |ctx| {
-        let Some(value) = ctx.get_raw(0).as_str().ok() else {
-            return Ok(false);
+        let value = match ctx.get_raw(0).as_str().ok() {
+            Some(value) => value,
+            _ => {
+                return Ok(false);
+            }
         };
         Ok(Decimal::from_str(value).is_ok_and(|parsed| parsed.to_string() == value))
     })?;
@@ -56,23 +59,25 @@ impl DecimalTotal {
         if self.scale > 0 {
             let sign = usize::from(text.starts_with('-'));
             let digits = text.len() - sign;
-            if digits <= self.scale as usize {
-                text.insert_str(
-                    sign,
-                    &format!("0.{}", "0".repeat(self.scale as usize - digits)),
-                );
-            } else {
-                text.insert(text.len() - self.scale as usize, '.');
+            match digits <= self.scale as usize {
+                true => {
+                    text.insert_str(
+                        sign,
+                        &format!("0.{}", "0".repeat(self.scale as usize - digits)),
+                    );
+                }
+                false => {
+                    text.insert(text.len() - self.scale as usize, '.');
+                }
             }
         }
         // Keep the observed scale when representable. Removing only trailing
         // fractional zeroes is exact; rounding a nonzero digit is never allowed.
         let result = Decimal::from_str_exact(&text).or_else(|error| {
             if text.contains('.') {
-                Decimal::from_str_exact(text.trim_end_matches('0').trim_end_matches('.'))
-            } else {
-                Err(error)
+                return Decimal::from_str_exact(text.trim_end_matches('0').trim_end_matches('.'));
             }
+            Err(error)
         });
         result
             .map(|value| value.to_string())
@@ -86,8 +91,11 @@ impl Aggregate<Option<DecimalTotal>, Option<String>> for DecimalSum {
     }
 
     fn step(&self, ctx: &mut Context<'_>, sum: &mut Option<DecimalTotal>) -> Result<()> {
-        let Some(text) = ctx.get::<Option<String>>(0)? else {
-            return Ok(());
+        let text = match ctx.get::<Option<String>>(0)? {
+            Some(text) => text,
+            _ => {
+                return Ok(());
+            }
         };
         let value = Decimal::from_str_exact(&text).map_err(|_| invalid_decimal())?;
         match sum {

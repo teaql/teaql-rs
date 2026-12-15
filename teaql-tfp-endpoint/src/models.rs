@@ -328,8 +328,11 @@ fn coerce_filter_values(
                 .collect::<Result<_, _>>()?,
         )),
         Expr::Binary { left, op, right } => {
-            let Expr::Column(field) = left.as_ref() else {
-                return Err("TFP filter has an unsupported typed left operand".into());
+            let field = match left.as_ref() {
+                Expr::Column(field) => field,
+                _ => {
+                    return Err("TFP filter has an unsupported typed left operand".into());
+                }
             };
             let data_type = types
                 .get(field)
@@ -350,8 +353,11 @@ fn coerce_filter_values(
             })
         }
         Expr::Between { expr, lower, upper } => {
-            let Expr::Column(field) = expr.as_ref() else {
-                return Err("TFP between has an unsupported typed field".into());
+            let field = match expr.as_ref() {
+                Expr::Column(field) => field,
+                _ => {
+                    return Err("TFP between has an unsupported typed field".into());
+                }
             };
             let field = field.clone();
             let data_type = *types
@@ -476,7 +482,10 @@ fn validate_filter_tree(
         if object.len() != 1 || has_and == has_or {
             return Err("Logical filter must contain exactly one $and or $or key".into());
         }
-        let key = if has_and { "$and" } else { "$or" };
+        let key = match has_and {
+            true => "$and",
+            false => "$or",
+        };
         let children = object[key]
             .as_array()
             .ok_or_else(|| format!("{key} must be an array"))?;
@@ -509,13 +518,9 @@ fn map_filter_fields(
     fields: &std::collections::BTreeMap<String, String>,
 ) -> Result<(), String> {
     let object = value.as_object_mut().ok_or("Filter must be an object")?;
-    let logical_key = if object.contains_key("$and") {
-        Some("$and")
-    } else if object.contains_key("$or") {
-        Some("$or")
-    } else {
-        None
-    };
+    let logical_key = ["$and", "$or"]
+        .into_iter()
+        .find(|key| object.contains_key(*key));
     if let Some(key) = logical_key {
         let items = object.get_mut(key).unwrap();
         for item in items
@@ -867,12 +872,15 @@ impl TfpMutationQuery {
         match self.action.as_str() {
             "Create" => {
                 let mut record = Record::new();
-                if let JsonValue::Object(map) = &self.payload {
-                    for (k, v) in map {
-                        record.insert(k.clone(), json_value(v)?);
+                match &self.payload {
+                    JsonValue::Object(map) => {
+                        for (k, v) in map {
+                            record.insert(k.clone(), json_value(v)?);
+                        }
                     }
-                } else {
-                    return Err("Mutation payload must be an object".into());
+                    _ => {
+                        return Err("Mutation payload must be an object".into());
+                    }
                 }
                 Ok(teaql_data_service::MutationCommand::Insert(InsertCommand {
                     entity: self.entity.clone(),
@@ -884,12 +892,15 @@ impl TfpMutationQuery {
             }
             "Update" => {
                 let mut record = Record::new();
-                if let JsonValue::Object(map) = &self.payload {
-                    for (k, v) in map {
-                        record.insert(k.clone(), json_value(v)?);
+                match &self.payload {
+                    JsonValue::Object(map) => {
+                        for (k, v) in map {
+                            record.insert(k.clone(), json_value(v)?);
+                        }
                     }
-                } else {
-                    return Err("Mutation payload must be an object".into());
+                    _ => {
+                        return Err("Mutation payload must be an object".into());
+                    }
                 }
                 Ok(teaql_data_service::MutationCommand::Update(UpdateCommand {
                     entity: self.entity.clone(),
@@ -940,11 +951,13 @@ mod tests {
             "amount": {"$in": ["123456789012.3456789", "3.50"]}
         }))
         .unwrap();
-        let Expr::Binary { right, .. } = coerce_filter_values(set, &types).unwrap() else {
-            panic!("expected typed set predicate")
+        let right = match coerce_filter_values(set, &types).unwrap() {
+            Expr::Binary { right, .. } => right,
+            _ => panic!("expected typed set predicate"),
         };
-        let Expr::Value(Value::List(values)) = *right else {
-            panic!("expected typed set values")
+        let values = match *right {
+            Expr::Value(Value::List(values)) => values,
+            _ => panic!("expected typed set values"),
         };
         assert_eq!(values.len(), 2);
         assert_eq!(
@@ -955,8 +968,9 @@ mod tests {
             values[1],
             Value::Decimal(teaql_core::Decimal::from_str("3.50").unwrap())
         );
-        let Value::Decimal(scale) = &values[1] else {
-            panic!("expected Decimal")
+        let scale = match &values[1] {
+            Value::Decimal(scale) => scale,
+            _ => panic!("expected Decimal"),
         };
         assert_eq!(scale.scale(), 2);
 
@@ -964,9 +978,9 @@ mod tests {
             "amount": {"$between": ["3.50", "123456789012.3456789"]}
         }))
         .unwrap();
-        let Expr::Between { lower, upper, .. } = coerce_filter_values(range, &types).unwrap()
-        else {
-            panic!("expected typed range predicate")
+        let (lower, upper) = match coerce_filter_values(range, &types).unwrap() {
+            Expr::Between { lower, upper, .. } => (lower, upper),
+            _ => panic!("expected typed range predicate"),
         };
         assert!(matches!(*lower, Expr::Value(Value::Decimal(_))));
         assert!(matches!(*upper, Expr::Value(Value::Decimal(_))));
@@ -1506,8 +1520,9 @@ mod tests {
             comment: Some("Verify Swift audited mutation".into()),
         };
         let request = mutation.to_core().unwrap();
-        let teaql_data_service::MutationCommand::Update(command) = request.command else {
-            panic!("expected update command")
+        let command = match request.command {
+            teaql_data_service::MutationCommand::Update(command) => command,
+            _ => panic!("expected update command"),
         };
         assert_eq!(command.id, Value::I64(900001));
         assert_eq!(command.expected_version, Some(2));
@@ -1713,8 +1728,9 @@ mod tests {
         }
         .to_core()
         .expect("non-null entity reference id");
-        let teaql_data_service::MutationCommand::Update(command) = valid_reference.command else {
-            panic!("expected update command")
+        let command = match valid_reference.command {
+            teaql_data_service::MutationCommand::Update(command) => command,
+            _ => panic!("expected update command"),
         };
         assert_eq!(command.id, Value::I64(42));
     }

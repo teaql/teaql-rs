@@ -58,10 +58,13 @@ mod tests {
             args: &[teaql_core::Expr],
             params: &mut crate::SqlBindings,
         ) -> Result<String, crate::SqlCompileError> {
-            let [arg] = args else {
-                return Err(crate::SqlCompileError::InvalidFunctionArguments(
-                    "GBK expects exactly one argument".to_owned(),
-                ));
+            let arg = match args {
+                [arg] => arg,
+                _ => {
+                    return Err(crate::SqlCompileError::InvalidFunctionArguments(
+                        "GBK expects exactly one argument".to_owned(),
+                    ));
+                }
             };
             let arg = self.compile_expr(entity, arg, params)?;
             Ok(format!("convert_to({arg}, 'GBK')"))

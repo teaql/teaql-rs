@@ -256,12 +256,10 @@ impl CheckerPresentation {
         if steps.is_empty() || steps.last().is_some_and(|s| !s.indices.is_empty()) {
             unusual = true;
         }
-        let shape = if unusual || steps.len() > 2 {
-            MessageShape::Deep
-        } else if steps.len() == 1 {
-            MessageShape::One
-        } else {
-            MessageShape::Two
+        let shape = match (unusual, steps.len()) {
+            (true, _) | (_, 3..) => MessageShape::Deep,
+            (false, 1) => MessageShape::One,
+            _ => MessageShape::Two,
         };
         Self {
             model,
@@ -305,41 +303,38 @@ impl CheckerPresentation {
             - usize::from(leaf.is_some_and(|s| s.identity.is_some() && s.indices.is_empty()));
         let mut owners = Vec::new();
         for step in self.steps.iter().take(owner_count) {
-            let relation = if step.identity.is_none() {
-                root.clone()
-            } else {
-                label(step, language, &mut warnings)
+            let relation = match &step.identity {
+                None => root.clone(),
+                _ => label(step, language, &mut warnings),
             };
             if step.indices.is_empty() {
                 owners.push(catalog.reference(language, &relation));
-            } else {
-                for (offset, index) in step.indices.iter().enumerate() {
-                    let current = self.current_label(language, &mut warnings);
-                    let item_label = if offset == 0 { &relation } else { &current };
-                    let classifier = step
-                        .field
-                        .as_ref()
-                        .and_then(|field| field.classifiers.get(&language))
-                        .map(String::as_str)
-                        .unwrap_or(
-                            if matches!(language, Language::Chinese | Language::TraditionalChinese)
-                            {
-                                "项"
-                            } else {
-                                ""
-                            },
-                        );
-                    owners.push(catalog.item(language, item_label, *index, &sanitize(classifier)));
-                }
+                continue;
+            }
+            for (offset, index) in step.indices.iter().enumerate() {
+                let current = self.current_label(language, &mut warnings);
+                let item_label = match offset {
+                    0 => &relation,
+                    _ => &current,
+                };
+                let classifier = step
+                    .field
+                    .as_ref()
+                    .and_then(|field| field.classifiers.get(&language))
+                    .map(String::as_str)
+                    .unwrap_or(match language {
+                        Language::Chinese | Language::TraditionalChinese => "项",
+                        _ => "",
+                    });
+                owners.push(catalog.item(language, item_label, *index, &sanitize(classifier)));
             }
         }
         args.insert("object".into(), owners.first().unwrap_or(&root).clone());
         args.insert(
             "objectPath".into(),
-            if owners.is_empty() {
-                root
-            } else {
-                owners.join(catalog.separator(language))
+            match owners.is_empty() {
+                true => root,
+                false => owners.join(catalog.separator(language)),
             },
         );
         super::CheckerMessageOutput {
@@ -412,13 +407,24 @@ fn vocabulary(
         .unwrap_or_else(|| sanitize(&identity.replace('_', " ")));
     if result.is_empty() {
         warnings.insert(CheckerMessageWarning::LabelFallback);
-        "current object".into()
-    } else {
-        result
+        return "current object".into();
     }
+    result
 }
 pub(crate) fn sanitize(text: &str) -> String {
-    text.chars().map(|c| if c.is_control() || matches!(c, '\u{00ad}' | '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}') { ' ' } else { c }).collect::<String>().trim().to_owned()
+    fn display_char(c: char) -> char {
+        if c.is_control()
+            || matches!(c, '\u{00ad}' | '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        {
+            return ' ';
+        }
+        c
+    }
+    text.chars()
+        .map(display_char)
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 pub(crate) fn defaults() -> &'static BTreeMap<Language, BTreeMap<String, String>> {

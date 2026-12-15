@@ -54,8 +54,8 @@ impl ServiceLifecycle {
 
             tokio::spawn(async move {
                 let interval = registry.heartbeat_interval();
-                if let Some(interval) = interval {
-                    loop {
+                match interval {
+                    Some(interval) => loop {
                         tokio::select! {
                             _ = tokio::time::sleep(interval) => {
                                 let _ = registry.heartbeat(&instance).await;
@@ -64,11 +64,12 @@ impl ServiceLifecycle {
                                 break;
                             }
                         }
+                    },
+                    _ => {
+                        // No heartbeat needed (e.g. Nacos v2 gRPC),
+                        // just wait for shutdown signal
+                        let _ = shutdown_rx.changed().await;
                     }
-                } else {
-                    // No heartbeat needed (e.g. Nacos v2 gRPC),
-                    // just wait for shutdown signal
-                    let _ = shutdown_rx.changed().await;
                 }
             })
         };

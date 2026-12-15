@@ -15,17 +15,21 @@ pub struct CompiledQuery {
     pub comment: Option<String>,
 }
 
+fn push_sql_comment(sql: &mut String, comment: &str) {
+    if comment.contains("*/") {
+        sql.push_str(&comment.replace("*/", "* /"));
+        return;
+    }
+    sql.push_str(comment);
+}
+
 impl CompiledQuery {
     pub fn sql_with_comment(&self) -> String {
         match &self.comment {
             Some(comment) if !comment.is_empty() => {
                 let mut sql = String::with_capacity(comment.len() + self.sql.len() + 7);
                 sql.push_str("/* ");
-                if comment.contains("*/") {
-                    sql.push_str(&comment.replace("*/", "* /"));
-                } else {
-                    sql.push_str(comment);
-                }
+                push_sql_comment(&mut sql, comment);
                 sql.push_str(" */ ");
                 sql.push_str(&self.sql);
                 sql
@@ -73,7 +77,10 @@ pub fn render_sql_with(
                 {
                     return Err("unsupported escape string");
                 }
-                let close = if open == b'[' { b']' } else { open };
+                let close = match open {
+                    b'[' => b']',
+                    _ => open,
+                };
                 i += 1;
                 loop {
                     if i >= bytes.len() {
@@ -84,14 +91,13 @@ pub fn render_sql_with(
                     }
                     if bytes[i] == close {
                         i += 1;
-                        if i < bytes.len() && bytes[i] == close && open != b'[' {
-                            i += 1;
-                        } else {
+                        if open == b'[' || bytes.get(i) != Some(&close) {
                             break;
                         }
-                    } else {
                         i += 1;
+                        continue;
                     }
+                    i += 1;
                 }
                 output.push_str(&sql[start..i]);
             }
@@ -112,12 +118,14 @@ pub fn render_sql_with(
                     if bytes[i..].starts_with(b"/*") {
                         depth += 1;
                         i += 2;
-                    } else if bytes[i..].starts_with(b"*/") {
+                        continue;
+                    }
+                    if bytes[i..].starts_with(b"*/") {
                         depth -= 1;
                         i += 2;
-                    } else {
-                        i += 1;
+                        continue;
                     }
+                    i += 1;
                 }
                 if depth != 0 {
                     return Err("unterminated SQL comment");
@@ -141,25 +149,25 @@ pub fn render_sql_with(
                     }
                     output.push_str(&literal(index)?);
                     used[index] = true;
-                } else {
-                    // PostgreSQL dollar-quoted bodies may contain fake bindings.
-                    while bytes
-                        .get(i)
-                        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                    {
-                        i += 1;
-                    }
-                    if bytes.get(i) != Some(&b'$') {
-                        return Err("unsupported dollar expression");
-                    }
-                    i += 1;
-                    let delimiter = &sql[start..i];
-                    let end = sql[i..]
-                        .find(delimiter)
-                        .ok_or("unterminated dollar quote")?;
-                    i += end + delimiter.len();
-                    output.push_str(&sql[start..i]);
+                    continue;
                 }
+                // PostgreSQL dollar-quoted bodies may contain fake bindings.
+                while bytes
+                    .get(i)
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                {
+                    i += 1;
+                }
+                if bytes.get(i) != Some(&b'$') {
+                    return Err("unsupported dollar expression");
+                }
+                i += 1;
+                let delimiter = &sql[start..i];
+                let end = sql[i..]
+                    .find(delimiter)
+                    .ok_or("unterminated dollar quote")?;
+                i += end + delimiter.len();
+                output.push_str(&sql[start..i]);
             }
             b'?' if kind != DatabaseKind::PostgreSql => {
                 if bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
@@ -211,10 +219,10 @@ pub fn render_sql_value(value: &Value, kind: DatabaseKind) -> Result<String, &'s
 }
 
 fn sql_bool_literal(value: bool) -> &'static str {
-    match value {
-        true => "TRUE",
-        false => "FALSE",
+    if value {
+        return "TRUE";
     }
+    "FALSE"
 }
 
 fn sql_literal(value: &Value, kind: DatabaseKind) -> String {

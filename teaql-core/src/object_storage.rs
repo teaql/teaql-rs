@@ -221,10 +221,9 @@ impl fmt::Debug for ObjectReadUrl {
 }
 fn header(value: &str) -> Result<(), StorageError> {
     if value.is_empty() || !value.bytes().all(|b| (32..=126).contains(&b)) {
-        Err(invalid())
-    } else {
-        Ok(())
+        return Err(invalid());
     }
+    Ok(())
 }
 
 #[cfg(test)]

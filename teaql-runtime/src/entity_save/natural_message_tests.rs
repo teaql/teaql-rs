@@ -86,14 +86,13 @@ fn selected_view_positions_override_sparse_or_identity_sorted_preflight_order() 
                 "Catalog",
                 1,
                 "entry_list",
-                teaql_core::SmartList::from(if selection == "sparse" {
-                    vec![
+                teaql_core::SmartList::from(match selection {
+                    "sparse" => vec![
                         SelectedEntry { id: 30 },
                         SelectedEntry { id: 20 },
                         SelectedEntry { id: 10 },
-                    ]
-                } else {
-                    vec![SelectedEntry { id: 20 }, SelectedEntry { id: 10 }]
+                    ],
+                    _ => vec![SelectedEntry { id: 20 }, SelectedEntry { id: 10 }],
                 }),
             ),
             "forward" => graph.install_typed_relation_option(
@@ -115,11 +114,13 @@ fn selected_view_positions_override_sparse_or_identity_sorted_preflight_order() 
                     .value("id", 10_u64)
                     .value("name", "unchanged"),
             );
-        let Err(RuntimeError::Check(results)) =
-            preflight_graph(&context, &mut node, &ObjectLocation::root(), Some(&root))
-        else {
-            panic!("the test Checker must reject");
-        };
+        let results =
+            match preflight_graph(&context, &mut node, &ObjectLocation::root(), Some(&root)) {
+                Err(RuntimeError::Check(results)) => results,
+                _ => {
+                    panic!("the test Checker must reject");
+                }
+            };
         assert_eq!(
             calls.load(Ordering::SeqCst),
             1,
@@ -182,10 +183,9 @@ fn graph_preflight_resolves_child_errors_against_graph_origin_not_declaring_type
             "entry_list",
             GraphNode::new("Entry").operation(GraphOperation::Create),
         );
-    let Err(RuntimeError::Check(results)) =
-        preflight_graph(&context, &mut node, &ObjectLocation::root(), None)
-    else {
-        panic!("must reject missing child name")
+    let results = match preflight_graph(&context, &mut node, &ObjectLocation::root(), None) {
+        Err(RuntimeError::Check(results)) => results,
+        _ => panic!("must reject missing child name"),
     };
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].entity_type.as_deref(), Some("Entry"));

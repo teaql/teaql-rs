@@ -721,13 +721,10 @@ fn decode_model_mutation_mode(
         CommittedEventError::InvalidEnvelope("committed version is missing"),
     )?)?;
     let valid_version = match (operation, base_version) {
-        (ModelOperation::Create, None) => {
-            if snapshot {
-                committed_version != 0 && committed_version != i64::MIN
-            } else {
-                committed_version == 1
-            }
-        }
+        (ModelOperation::Create, None) => match snapshot {
+            true => committed_version != 0 && committed_version != i64::MIN,
+            false => committed_version == 1,
+        },
         (ModelOperation::Update, Some(base)) if base > 0 => {
             base.checked_add(1) == Some(committed_version)
         }
@@ -863,10 +860,9 @@ fn parse_positive_i64(value: Option<&JsonValue>) -> Result<i64, CommittedEventEr
 
 fn canonical_decimal_text(value: &JsonValue, signed: bool) -> Option<&str> {
     let text = value.as_str()?;
-    let digits = if signed && text.starts_with('-') {
-        &text[1..]
-    } else {
-        text
+    let digits = match signed && text.starts_with('-') {
+        true => &text[1..],
+        false => text,
     };
     if digits.is_empty()
         || digits.len() > 1 && digits.starts_with('0')
@@ -885,13 +881,12 @@ fn decode_model_value(
     value: &JsonValue,
 ) -> Result<SqliteValue, CommittedEventError> {
     if value.is_null() {
-        return if property.nullable {
-            Ok(SqliteValue::Null)
-        } else {
-            Err(CommittedEventError::InvalidEnvelope(
-                "non-null field is null",
-            ))
-        };
+        if property.nullable {
+            return Ok(SqliteValue::Null);
+        }
+        return Err(CommittedEventError::InvalidEnvelope(
+            "non-null field is null",
+        ));
     }
     if let Some(relation) = descriptor
         .relations
@@ -999,9 +994,11 @@ fn decode_model_value(
 }
 
 fn decimal_fits_model(value: Decimal, property: &PropertyDescriptor) -> bool {
-    let (Some(precision), Some(scale)) = (property.numeric_precision, property.numeric_scale)
-    else {
-        return false;
+    let (precision, scale) = match (property.numeric_precision, property.numeric_scale) {
+        (Some(precision), Some(scale)) => (precision, scale),
+        _ => {
+            return false;
+        }
     };
     if precision == 0 || scale > precision {
         return false;
@@ -1410,9 +1407,12 @@ mod tests {
 
     #[test]
     fn model_checked_target_applies_shared_fixture_when_configured() {
-        let Some(path) = std::env::var_os("TEAQL_COMMITTED_EVENT_FIXTURE") else {
-            eprintln!("shared fixture test skipped: TEAQL_COMMITTED_EVENT_FIXTURE is unset");
-            return;
+        let path = match std::env::var_os("TEAQL_COMMITTED_EVENT_FIXTURE") {
+            Some(path) => path,
+            _ => {
+                eprintln!("shared fixture test skipped: TEAQL_COMMITTED_EVENT_FIXTURE is unset");
+                return;
+            }
         };
         futures_executor::block_on(async {
             let fixture: JsonValue =
@@ -2486,16 +2486,15 @@ mod tests {
     };
 
     fn payload(source: &str, sequence: u64, change_set_id: &str, status: &str) -> String {
-        let mutations = if status == "DRAFT" {
-            serde_json::json!([
+        let mutations = match status == "DRAFT" {
+            true => serde_json::json!([
                 {"entity_type": "order", "entity_id": "42", "operation": "create", "base_version": null, "committed_version": "1", "fields": {"status": status}},
                 {"entity_type": "order_item", "entity_id": "43", "operation": "create", "base_version": null, "committed_version": "1", "fields": {"order": {"entity_type": "order", "entity_id": "42"}, "quantity": "2"}}
-            ])
-        } else {
-            serde_json::json!([
+            ]),
+            false => serde_json::json!([
                 {"entity_type": "order", "entity_id": "42", "operation": "update", "base_version": "1", "committed_version": "2", "fields": {"status": status}},
                 {"entity_type": "order_item", "entity_id": "43", "operation": "delete", "base_version": "1", "committed_version": "-2", "fields": {}}
-            ])
+            ]),
         };
         serde_json::json!({
             "protocol_version": 1,

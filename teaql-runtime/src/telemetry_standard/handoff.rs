@@ -28,19 +28,25 @@ pub(super) struct Scope {
 }
 impl Scope {
     fn finish(&mut self, terminal: impl FnOnce(&mut dyn RuntimeTelemetryScope)) {
-        let Some(mut inner) = self.inner.take() else {
-            return;
+        let mut inner = match self.inner.take() {
+            Some(inner) => inner,
+            _ => {
+                return;
+            }
         };
         let closed = self
             .handoff
             .closed
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        if *closed {
-            self.health.dropped(Signal::Traces, 1, LossReason::Shutdown);
-            self.health.dropped(Signal::Logs, 1, LossReason::Shutdown);
-        } else {
-            terminal(inner.as_mut());
+        match *closed {
+            true => {
+                self.health.dropped(Signal::Traces, 1, LossReason::Shutdown);
+                self.health.dropped(Signal::Logs, 1, LossReason::Shutdown);
+            }
+            false => {
+                terminal(inner.as_mut());
+            }
         }
         drop(inner); // Any final SDK span drop stays on the serialized side.
         drop(closed);
@@ -56,9 +62,9 @@ impl RuntimeTelemetryScope for Scope {
         // Work may await IO or itself request shutdown. Never hold the handoff lock.
         if let Some(inner) = &self.inner {
             inner.with_context(callback);
-        } else {
-            callback();
+            return;
         }
+        callback();
     }
     fn success(&mut self, attributes: BTreeMap<String, RuntimeAttributeValue>) {
         self.finish(|inner| inner.success(attributes));
@@ -76,8 +82,11 @@ impl RuntimeTelemetryScope for Scope {
 }
 impl Drop for Scope {
     fn drop(&mut self) {
-        let Some(inner) = self.inner.take() else {
-            return;
+        let inner = match self.inner.take() {
+            Some(inner) => inner,
+            _ => {
+                return;
+            }
         };
         let closed = self
             .handoff

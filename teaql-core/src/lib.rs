@@ -119,14 +119,16 @@ mod tests {
         assert_eq!(descriptor.properties.as_ptr(), second.properties.as_ptr());
         let query = Expr::in_subquery("id", descriptor.clone(), SelectQuery::new("Order"), "id");
         let cloned = query.clone();
-        let (
-            Expr::SubQuery {
-                entity: original, ..
-            },
-            Expr::SubQuery { entity: copy, .. },
-        ) = (query, cloned)
-        else {
-            panic!("subquery");
+        let (original, copy) = match (query, cloned) {
+            (
+                Expr::SubQuery {
+                    entity: original, ..
+                },
+                Expr::SubQuery { entity: copy, .. },
+            ) => (original, copy),
+            _ => {
+                panic!("subquery");
+            }
         };
         assert!(std::ptr::eq(&*original, &*copy));
         assert!(std::ptr::eq(&*descriptor, &*copy));
@@ -357,8 +359,11 @@ mod tests {
         assert_eq!(row.product.as_deref().map(|product| product.id), Some(7));
 
         let values = row.into_values();
-        let Value::Object(product) = values.get("product").unwrap() else {
-            panic!("boxed relation must retain object serialization");
+        let product = match values.get("product").unwrap() {
+            Value::Object(product) => product,
+            _ => {
+                panic!("boxed relation must retain object serialization");
+            }
         };
         assert_eq!(product.get("id").and_then(Value::try_u64), Some(7));
     }
@@ -611,8 +616,9 @@ mod tests {
                 );
             }
         }
-        let Expr::Binary { right, .. } = Expr::like("name", "%tea%") else {
-            panic!()
+        let right = match Expr::like("name", "%tea%") {
+            Expr::Binary { right, .. } => right,
+            _ => panic!(),
         };
         assert_eq!(*right, Expr::value("%tea%"));
     }
@@ -642,23 +648,35 @@ mod tests {
         let twenty = (1_u64..=20).map(Value::from).collect::<Vec<_>>();
         let twenty_one = (1_u64..=21).map(Value::from).collect::<Vec<_>>();
 
-        let Expr::Binary { op, .. } = Expr::in_list("id", twenty.clone()) else {
-            panic!("expected IN expression");
+        let op = match Expr::in_list("id", twenty.clone()) {
+            Expr::Binary { op, .. } => op,
+            _ => {
+                panic!("expected IN expression");
+            }
         };
         assert_eq!(op, BinaryOp::In);
 
-        let Expr::Binary { op, .. } = Expr::in_list("id", twenty_one.clone()) else {
-            panic!("expected large IN expression");
+        let op = match Expr::in_list("id", twenty_one.clone()) {
+            Expr::Binary { op, .. } => op,
+            _ => {
+                panic!("expected large IN expression");
+            }
         };
         assert_eq!(op, BinaryOp::InLarge);
 
-        let Expr::Binary { op, .. } = Expr::not_in_list("id", twenty) else {
-            panic!("expected NOT IN expression");
+        let op = match Expr::not_in_list("id", twenty) {
+            Expr::Binary { op, .. } => op,
+            _ => {
+                panic!("expected NOT IN expression");
+            }
         };
         assert_eq!(op, BinaryOp::NotIn);
 
-        let Expr::Binary { op, .. } = Expr::not_in_list("id", twenty_one) else {
-            panic!("expected large NOT IN expression");
+        let op = match Expr::not_in_list("id", twenty_one) {
+            Expr::Binary { op, .. } => op,
+            _ => {
+                panic!("expected large NOT IN expression");
+            }
         };
         assert_eq!(op, BinaryOp::NotInLarge);
     }
@@ -668,14 +686,16 @@ mod tests {
         let query = SelectQuery::new("OrderLine").filter(Expr::eq("name", "line-1"));
         let expr = Expr::in_subquery("id", OrderLineRow::entity_descriptor(), query, "order_id");
 
-        let Expr::SubQuery {
-            left,
-            op,
-            entity,
-            query,
-        } = expr
-        else {
-            panic!("expected subquery expression");
+        let (left, op, entity, query) = match expr {
+            Expr::SubQuery {
+                left,
+                op,
+                entity,
+                query,
+            } => (left, op, entity, query),
+            _ => {
+                panic!("expected subquery expression");
+            }
         };
         assert_eq!(*left, Expr::column("id"));
         assert_eq!(op, BinaryOp::In);

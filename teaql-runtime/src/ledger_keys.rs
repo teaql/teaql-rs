@@ -21,6 +21,28 @@ fn writable_forward_relation<'a>(
     Ok(&relation.local_key)
 }
 
+fn storage_field_from_ledger<'a>(
+    descriptor: &'a EntityDescriptor,
+    field: &'a str,
+    allow_dynamic_marker: bool,
+) -> Result<&'a str, RuntimeError> {
+    if descriptor.property_by_name(field).is_some() {
+        return Ok(field);
+    }
+    if let Some(relation) = descriptor.relation_by_name(field) {
+        return writable_forward_relation(descriptor, relation);
+    }
+    // Only the dirty field set carries dynamic markers. The separate dynamic
+    // store handles their mutations, so they cannot become provider values.
+    if allow_dynamic_marker && field.starts_with('#') && field.len() > 1 {
+        return Ok(field);
+    }
+    Err(RuntimeError::Graph(format!(
+        "unknown ledger field {}.{}",
+        descriptor.name, field
+    )))
+}
+
 /// Resolve canonical Ledger keys for the typed graph and provider command.
 /// The input remains intact for policy and audit.
 pub(crate) fn storage_values_from_ledger(
@@ -35,16 +57,7 @@ pub(crate) fn storage_values_from_ledger(
         })
         .unwrap_or_default();
     for (field, value) in record.named_entries() {
-        let storage_field = if descriptor.property_by_name(field).is_some() {
-            field
-        } else if let Some(relation) = descriptor.relation_by_name(field) {
-            writable_forward_relation(descriptor, relation)?
-        } else {
-            return Err(RuntimeError::Graph(format!(
-                "unknown ledger field {}.{}",
-                descriptor.name, field
-            )));
-        };
+        let storage_field = storage_field_from_ledger(descriptor, field, false)?;
         if storage_values
             .insert_named(storage_field, value.clone())
             .is_some()
@@ -64,20 +77,7 @@ pub(crate) fn storage_fields_from_ledger(
 ) -> Result<BTreeSet<String>, RuntimeError> {
     let mut storage = BTreeSet::new();
     for field in fields {
-        let name = if descriptor.property_by_name(field).is_some() {
-            field.as_str()
-        } else if let Some(relation) = descriptor.relation_by_name(field) {
-            writable_forward_relation(descriptor, relation)?
-        } else if field.starts_with('#') && field.len() > 1 {
-            // Dynamic-field dirty markers share this set with model fields.
-            // Their mutations are saved through the separate dynamic store.
-            field.as_str()
-        } else {
-            return Err(RuntimeError::Graph(format!(
-                "unknown ledger field {}.{}",
-                descriptor.name, field
-            )));
-        };
+        let name = storage_field_from_ledger(descriptor, field, true)?;
         if !storage.insert(name.to_owned()) {
             return Err(RuntimeError::Graph(format!(
                 "duplicate ledger mapping for {}.{}",
@@ -166,10 +166,9 @@ pub(crate) fn map_checker_values(
         {
             if field == relation.name || field == relation.local_key {
                 writable_forward_relation(descriptor, relation)?;
-                let target = if canonical {
-                    relation.name.as_str()
-                } else {
-                    relation.local_key.as_str()
+                let target = match canonical {
+                    true => relation.name.as_str(),
+                    false => relation.local_key.as_str(),
                 };
                 if result.is_some_and(|previous| previous != target) {
                     return Err(RuntimeError::Graph(format!(
@@ -367,8 +366,9 @@ mod tests {
             input["_dirty_fields"],
             Value::List(vec![Value::Text("school_type".into())])
         );
-        let Value::Object(old) = &input["_original_values"] else {
-            panic!("original map lost")
+        let old = match &input["_original_values"] {
+            Value::Object(old) => old,
+            _ => panic!("original map lost"),
         };
         assert_eq!(old["school_type"], Value::U64(1000));
         map_checker_values(&school(), &mut input, false).unwrap();
@@ -459,8 +459,9 @@ mod tests {
         let error = context
             .check_and_fix_values("School", &mut values)
             .unwrap_err();
-        let crate::RuntimeError::Check(results) = error else {
-            panic!("expected canonical invalid_type")
+        let results = match error {
+            crate::RuntimeError::Check(results) => results,
+            _ => panic!("expected canonical invalid_type"),
         };
         assert!(results.iter().any(|r| r.rule == CheckRule::InvalidType
             && r.location == ObjectLocation::root().member("school_type")));

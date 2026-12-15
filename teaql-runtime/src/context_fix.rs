@@ -65,28 +65,29 @@ impl UserContext {
             status,
             now: self.fix_time(),
         };
-        let value = if let Some(provider) = self.get_resource::<Provider>() {
-            provider.0.resolve(self, &input)
-        } else {
-            match function {
-                "now" => Ok(Value::I64(input.now.0)),
-                "uniStr" => {
-                    let mut random = [0_u8; 16];
-                    // A CSPRNG failure is a rejected Context field, never a
-                    // time/counter fallback or a panic with raw diagnostics.
-                    OsRng
-                        .try_fill_bytes(&mut random)
-                        .map_err(|_| ContextFixError)
-                        .map(|_| {
-                            let mut text = arguments.first().cloned().unwrap_or_default();
-                            use std::fmt::Write;
-                            for byte in random {
-                                let _ = write!(text, "{byte:02x}");
-                            }
-                            Value::Text(text)
-                        })
+        let value = match self.get_resource::<Provider>() {
+            Some(provider) => provider.0.resolve(self, &input),
+            _ => {
+                match function {
+                    "now" => Ok(Value::I64(input.now.0)),
+                    "uniStr" => {
+                        let mut random = [0_u8; 16];
+                        // A CSPRNG failure is a rejected Context field, never a
+                        // time/counter fallback or a panic with raw diagnostics.
+                        OsRng
+                            .try_fill_bytes(&mut random)
+                            .map_err(|_| ContextFixError)
+                            .map(|_| {
+                                let mut text = arguments.first().cloned().unwrap_or_default();
+                                use std::fmt::Write;
+                                for byte in random {
+                                    let _ = write!(text, "{byte:02x}");
+                                }
+                                Value::Text(text)
+                            })
+                    }
+                    _ => Err(ContextFixError),
                 }
-                _ => Err(ContextFixError),
             }
         };
         let typed = value

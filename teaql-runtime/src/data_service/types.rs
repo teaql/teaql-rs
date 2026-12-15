@@ -233,12 +233,15 @@ impl<'a, E> EntityDataService<'a, E> {
     }
 
     pub(super) fn record_query_metadata(&self, metadata: &teaql_data_service::ExecutionMetadata) {
-        let Some(intent) = &self.query_log_intent else {
-            self.data_service
-                .metadata
-                .context
-                .record_metadata_log(metadata);
-            return;
+        let intent = match &self.query_log_intent {
+            Some(intent) => intent,
+            _ => {
+                self.data_service
+                    .metadata
+                    .context
+                    .record_metadata_log(metadata);
+                return;
+            }
         };
         let mut metadata = metadata.clone();
         // A provider can return several independently bound statements.

@@ -248,10 +248,9 @@ impl CloudApp {
         };
 
         // 5. Assemble router: business routes + actuator routes
-        let app = if let Some(routes) = self.routes {
-            routes.merge(actuator_routes(actuator_state))
-        } else {
-            actuator_routes(actuator_state)
+        let app = match self.routes {
+            Some(routes) => routes.merge(actuator_routes(actuator_state)),
+            _ => actuator_routes(actuator_state),
         };
 
         // 6. Start HTTP server with graceful shutdown

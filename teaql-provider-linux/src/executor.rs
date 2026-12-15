@@ -243,8 +243,9 @@ mod tests {
                 .unwrap(),
         );
         let error = executor.query(request).await.unwrap_err();
-        let LinuxProviderError::Query(aggregate) = &error else {
-            panic!("aggregate error type erased")
+        let aggregate = match &error {
+            LinuxProviderError::Query(aggregate) => aggregate,
+            _ => panic!("aggregate error type erased"),
         };
         assert_eq!(
             aggregate.kind,

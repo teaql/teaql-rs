@@ -19,10 +19,9 @@ pub(crate) fn default_aggregate_value(aggregate: &RelationAggregate) -> Value {
             item.function,
             teaql_core::AggregateFunction::Count | teaql_core::AggregateFunction::CountDistinct
         ) {
-            Value::U64(0)
-        } else {
-            Value::Null
+            return Value::U64(0);
         }
+        Value::Null
     };
     match aggregate.query.aggregates.as_slice() {
         [] => Value::U64(0),
@@ -75,10 +74,10 @@ mod smart_list_aggregate_default_tests {
 }
 
 pub(super) fn aggregate_alias(single_result: bool, alias: &str) -> String {
-    match single_result {
-        true => alias.to_owned(),
-        false => "count".to_owned(),
+    if single_result {
+        return alias.to_owned();
     }
+    "count".to_owned()
 }
 
 pub(super) fn relation_bucket_key(value: &Value) -> String {
@@ -218,10 +217,9 @@ fn canonical_commutative(parts: Vec<Expr>, and: bool) -> Expr {
     flattened.sort_by_cached_key(|part| format!("{part:?}"));
     flattened.dedup();
     if and {
-        Expr::And(flattened)
-    } else {
-        Expr::Or(flattened)
+        return Expr::And(flattened);
     }
+    Expr::Or(flattened)
 }
 
 pub(super) fn ensure_projection(query: &mut SelectQuery, field: &str) {
@@ -313,18 +311,18 @@ pub(super) fn relation_aggregate_value(
     rows: &[CompactRow],
     aggregate: &RelationAggregate,
 ) -> Value {
-    match aggregate.single_result {
-        true => rows
+    if aggregate.single_result {
+        return rows
             .first()
             .map(single_relation_aggregate_value)
-            .unwrap_or_else(|| default_aggregate_value(aggregate)),
-        false => Value::List(
-            rows.iter()
-                .cloned()
-                .map(|row| Value::object(row.into_map()))
-                .collect(),
-        ),
+            .unwrap_or_else(|| default_aggregate_value(aggregate));
     }
+    Value::List(
+        rows.iter()
+            .cloned()
+            .map(|row| Value::object(row.into_map()))
+            .collect(),
+    )
 }
 
 pub(super) fn single_relation_aggregate_value(row: &CompactRow) -> Value {

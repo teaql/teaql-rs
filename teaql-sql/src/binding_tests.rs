@@ -327,14 +327,16 @@ fn error_restores_scope_and_concurrent_compilers_do_not_share_policies() {
     std::thread::scope(|scope| {
         for index in 0..64 {
             scope.spawn(move || {
-                let field = if index % 2 == 0 {
-                    "display_name"
-                } else {
-                    "status"
+                let field = match index % 2 {
+                    0 => "display_name",
+                    _ => "status",
                 };
                 assert_eq!(
                     policies(&SelectQuery::new("Customer").filter(Expr::eq(field, "shared-value"))),
-                    [if index % 2 == 0 { Masked } else { Plain }]
+                    [match index % 2 == 0 {
+                        true => Masked,
+                        false => Plain,
+                    }]
                 );
             });
         }

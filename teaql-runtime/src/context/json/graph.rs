@@ -97,22 +97,26 @@ fn parse_graph<'a>(
             "graph input exceeds depth or node limit",
         ));
     }
-    let supports = if let Some(supports) = plan.capabilities.get(descriptor.name.as_str()) {
-        *supports
-    } else {
-        let supports = context.json_graph_capability(descriptor)?;
-        plan.capabilities.insert(&descriptor.name, supports);
-        supports
+    let supports = match plan.capabilities.get(descriptor.name.as_str()) {
+        Some(supports) => *supports,
+        _ => {
+            let supports = context.json_graph_capability(descriptor)?;
+            plan.capabilities.insert(&descriptor.name, supports);
+            supports
+        }
     };
     let mut row = scalar_row(descriptor, value, shapes, supports, true)?;
     let is_new = plan.allow_new && missing_identity(descriptor, &row);
     let mut edges = Vec::new();
     for relation in &descriptor.relations {
-        let Some(payload) = value
+        let payload = match value
             .get(&relation.name)
             .filter(|v| v.is_object() || v.is_array() || v.is_null())
-        else {
-            continue;
+        {
+            Some(payload) => payload,
+            _ => {
+                continue;
+            }
         };
         let identity = descriptor
             .properties
@@ -139,20 +143,19 @@ fn parse_graph<'a>(
             let capability = context.json_graph_capability(target)?;
             plan.capabilities.insert(&target.name, capability);
         }
-        let values: &[serde_json::Value] = if relation.many {
-            payload
+        let values: &[serde_json::Value] = match (relation.many, payload) {
+            (true, _) => payload
                 .as_array()
                 .ok_or_else(|| error(&descriptor.name, "to-many relation requires an array"))?
-                .as_slice()
-        } else if payload.is_null() {
-            &[]
-        } else if payload.is_object() {
-            std::slice::from_ref(payload)
-        } else {
-            return Err(error(
-                &descriptor.name,
-                "to-one relation requires object or null",
-            ));
+                .as_slice(),
+            (false, serde_json::Value::Null) => &[],
+            (false, serde_json::Value::Object(_)) => std::slice::from_ref(payload),
+            _ => {
+                return Err(error(
+                    &descriptor.name,
+                    "to-one relation requires object or null",
+                ));
+            }
         };
         if values.len() > 100_000 - plan.nodes {
             return Err(error(
@@ -188,35 +191,39 @@ fn parse_graph<'a>(
                 )
             })?;
         if !relation.many && !local.is_id {
-            let supplied = if let Some(child) = children.first() {
-                let foreign = target
-                    .properties
-                    .iter()
-                    .find(|p| {
-                        p.name == relation.foreign_key || p.column_name == relation.foreign_key
-                    })
-                    .ok_or_else(|| {
-                        error(&target.name, "relation foreign key is not a model property")
-                    })?;
-                let key = child.row.get(&foreign.name).cloned();
-                if key.is_none() && !(child.is_new && foreign.is_id) {
-                    return Err(error(&target.name, "relation target key was not loaded"));
+            let supplied = match children.first() {
+                Some(child) => {
+                    let foreign = target
+                        .properties
+                        .iter()
+                        .find(|p| {
+                            p.name == relation.foreign_key || p.column_name == relation.foreign_key
+                        })
+                        .ok_or_else(|| {
+                            error(&target.name, "relation foreign key is not a model property")
+                        })?;
+                    let key = child.row.get(&foreign.name).cloned();
+                    if key.is_none() && !(child.is_new && foreign.is_id) {
+                        return Err(error(&target.name, "relation target key was not loaded"));
+                    }
+                    key
                 }
-                key
-            } else {
-                Some(Value::Null)
+                _ => Some(Value::Null),
             };
             if let Some(supplied) = supplied {
-                if let Some(existing) = row.get(&local.name) {
-                    if !same_key(existing, &supplied) {
-                        return Err(error(
-                            &descriptor.name,
-                            "relation target conflicts with the loaded foreign key",
-                        ));
+                match row.get(&local.name) {
+                    Some(existing) => {
+                        if !same_key(existing, &supplied) {
+                            return Err(error(
+                                &descriptor.name,
+                                "relation target conflicts with the loaded foreign key",
+                            ));
+                        }
                     }
-                } else {
-                    let supplied = scalar(&descriptor.name, local, &supplied.to_json_value())?;
-                    row.insert(local.name.clone(), supplied);
+                    _ => {
+                        let supplied = scalar(&descriptor.name, local, &supplied.to_json_value())?;
+                        row.insert(local.name.clone(), supplied);
+                    }
                 }
             }
         }
@@ -256,30 +263,35 @@ fn parse_graph<'a>(
         .and_then(Value::try_u64)
     {
         let entry = plan.native_views.entry((descriptor.name.as_str(), id));
-        if let std::collections::hash_map::Entry::Occupied(mut entry) = entry {
-            let previous = entry.get_mut();
-            for input in std::iter::once(previous.first).chain(previous.additional.iter().copied())
-            {
-                let prior =
-                    native_view_with_inferred_keys(context, descriptor, input, shapes, supports)?;
-                for property in &descriptor.properties {
-                    if let (Some(left), Some(right)) =
-                        (prior.get(&property.name), row.get(&property.name))
-                        && !same_key(left, right)
-                    {
-                        return Err(error(
-                            &descriptor.name,
-                            "conflicting native values for one identity",
-                        ));
+        match entry {
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                let previous = entry.get_mut();
+                for input in
+                    std::iter::once(previous.first).chain(previous.additional.iter().copied())
+                {
+                    let prior = native_view_with_inferred_keys(
+                        context, descriptor, input, shapes, supports,
+                    )?;
+                    for property in &descriptor.properties {
+                        if let (Some(left), Some(right)) =
+                            (prior.get(&property.name), row.get(&property.name))
+                            && !same_key(left, right)
+                        {
+                            return Err(error(
+                                &descriptor.name,
+                                "conflicting native values for one identity",
+                            ));
+                        }
                     }
                 }
+                previous.additional.push(value);
             }
-            previous.additional.push(value);
-        } else {
-            entry.or_insert(NativeViews {
-                first: value,
-                additional: Vec::new(),
-            });
+            _ => {
+                entry.or_insert(NativeViews {
+                    first: value,
+                    additional: Vec::new(),
+                });
+            }
         }
     }
     Ok(ParsedGraph {
@@ -302,18 +314,24 @@ fn native_view_with_inferred_keys<'a>(
 ) -> Result<CompactRow, EntityError> {
     let mut row = scalar_row(descriptor, value, shapes, supports, true)?;
     for relation in descriptor.relations.iter().filter(|r| !r.many) {
-        let Some(local) = descriptor
+        let local = match descriptor
             .properties
             .iter()
             .find(|p| p.name == relation.local_key || p.column_name == relation.local_key)
-        else {
-            continue;
+        {
+            Some(local) => local,
+            _ => {
+                continue;
+            }
         };
         if local.is_id || row.get(&local.name).is_some() {
             continue;
         }
-        let Some(payload) = value.get(&relation.name) else {
-            continue;
+        let payload = match value.get(&relation.name) {
+            Some(payload) => payload,
+            _ => {
+                continue;
+            }
         };
         if payload.is_null() {
             row.insert(local.name.clone(), Value::Null);

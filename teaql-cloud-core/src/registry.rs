@@ -48,10 +48,9 @@ mod tests {
     impl ServiceRegistry for MockRegistry {
         async fn register(&self, _instance: &ServiceInstance) -> Result<(), CloudError> {
             if self.should_fail {
-                Err(CloudError::Registration("mock failure".to_string()))
-            } else {
-                Ok(())
+                return Err(CloudError::Registration("mock failure".to_string()));
             }
+            Ok(())
         }
 
         async fn deregister(&self, _instance: &ServiceInstance) -> Result<(), CloudError> {

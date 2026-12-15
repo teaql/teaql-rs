@@ -43,8 +43,11 @@ impl FieldLayout {
         }
         let mut mapped = HashSet::new();
         for &(canonical, member, column) in mappings {
-            let Some(&index) = aliases.get(canonical) else {
-                return Err(format!("mapping has no fixed field: {canonical}"));
+            let index = match aliases.get(canonical) {
+                Some(&index) => index,
+                _ => {
+                    return Err(format!("mapping has no fixed field: {canonical}"));
+                }
             };
             if names[index] != canonical {
                 return Err(format!(
@@ -176,15 +179,17 @@ impl LoadedSnapshot {
         state
     }
 
+    fn loaded_bits(count: usize) -> u64 {
+        if count >= u64::BITS as usize {
+            return u64::MAX;
+        }
+        (1_u64 << count) - 1
+    }
     pub fn fully_loaded(layout: Arc<FieldLayout>) -> Self {
         let count = layout.field_count();
         Self {
             layout,
-            bits: if count >= 64 {
-                u64::MAX
-            } else {
-                (1_u64 << count) - 1
-            },
+            bits: Self::loaded_bits(count),
             overflow: (count > 64).then(|| Arc::new((64..count).collect())),
             selected_names: None,
             dynamic_properties: None,
@@ -328,42 +333,37 @@ impl LoadedSnapshot {
 
     fn mark(&mut self, field: &str, loaded: bool) {
         if self.layout.is_relation(field) || field.starts_with('#') {
-            if self.is_loaded(field) == loaded {
+            if self.is_loaded(field) != loaded {
+                Self::update_selection(&mut self.selected_names, field, loaded);
+            }
+            return;
+        }
+        if let Some(index) = self.layout.index(field) {
+            if index < u64::BITS as usize {
+                let mask = 1_u64 << index;
+                self.bits = (self.bits & !mask) | (u64::from(loaded) << index);
                 return;
             }
-            let names = self
-                .selected_names
-                .get_or_insert_with(|| Arc::new(HashSet::new()));
-            if loaded {
-                Arc::make_mut(names).insert(field.to_owned());
-            } else {
-                Arc::make_mut(names).remove(field);
+            if self.is_loaded(field) != loaded {
+                Self::update_selection(&mut self.overflow, &index, loaded);
             }
-            if names.is_empty() {
-                self.selected_names = None;
-            }
-        } else if let Some(index) = self.layout.index(field) {
-            if index < u64::BITS as usize {
-                if loaded {
-                    self.bits |= 1_u64 << index;
-                } else {
-                    self.bits &= !(1_u64 << index);
-                }
-            } else {
-                if self.is_loaded(field) == loaded {
-                    return;
-                }
-                let fields = self
-                    .overflow
-                    .get_or_insert_with(|| Arc::new(HashSet::new()));
-                if loaded {
-                    Arc::make_mut(fields).insert(index);
-                } else {
-                    Arc::make_mut(fields).remove(&index);
-                }
-                if fields.is_empty() {
-                    self.overflow = None;
-                }
+        }
+    }
+
+    fn update_selection<T, Q>(selection: &mut Option<Arc<HashSet<T>>>, key: &Q, loaded: bool)
+    where
+        T: Clone + std::hash::Hash + Eq + std::borrow::Borrow<Q>,
+        Q: ?Sized + std::hash::Hash + Eq + ToOwned<Owned = T>,
+    {
+        if loaded {
+            let values = selection.get_or_insert_with(|| Arc::new(HashSet::new()));
+            Arc::make_mut(values).insert(key.to_owned());
+            return;
+        }
+        if let Some(values) = selection {
+            Arc::make_mut(values).remove(key);
+            if values.is_empty() {
+                *selection = None;
             }
         }
     }
@@ -434,17 +434,19 @@ mod lifetime_tests {
                     crate::Value::Null,
                 ],
             );
-            let crate::eval::LoadState::Indexed(state) = row.indexed_load_state(layout.clone())
-            else {
-                panic!("indexed layout required");
+            let state = match row.indexed_load_state(layout.clone()) {
+                crate::eval::LoadState::Indexed(state) => state,
+                _ => {
+                    panic!("indexed layout required");
+                }
             };
             assert!(state.is_loaded("name"));
             assert_eq!(row.get("id"), Some(&crate::Value::U64(id)));
             if let Some(first) = &first {
                 assert!(Arc::ptr_eq(first, &state));
-            } else {
-                first = Some(state);
+                continue;
             }
+            first = Some(state);
         }
         drop(columns);
         drop(held);

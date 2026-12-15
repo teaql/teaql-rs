@@ -152,41 +152,45 @@ impl RuntimeLogger {
                 .filter(|value| !value.is_empty())
                 .cloned()
                 .unwrap_or_else(|| format!("./logs/{name}.log"));
-            let (path, stream) = if matches!(endpoint.as_str(), "stdout" | "stderr" | "-") {
-                (None, endpoint)
-            } else {
-                let endpoint = if endpoint.starts_with("file:") {
-                    let url = url::Url::parse(&endpoint).map_err(|_| invalid())?;
-                    if url.query().is_some()
-                        || url.fragment().is_some()
-                        || url.host_str().is_some_and(|host| host != "localhost")
-                    {
-                        return Err(invalid());
-                    }
-                    url.to_file_path().map_err(|_| invalid())?
-                } else {
-                    if endpoint.contains("://") {
-                        return Err(invalid());
-                    }
-                    PathBuf::from(endpoint)
-                };
-                let base = options
-                    .working_directory
-                    .unwrap_or(std::env::current_dir()?);
-                let path = if endpoint.is_absolute() {
-                    endpoint
-                } else {
-                    base.join(endpoint)
-                };
-                let parent = path.parent().ok_or_else(invalid)?;
-                fs::create_dir_all(parent)?;
-                let path = fs::canonicalize(parent)?.join(path.file_name().ok_or_else(invalid)?);
-                let path = match fs::canonicalize(&path) {
-                    Ok(resolved) => resolved,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => path,
-                    Err(error) => return Err(error),
-                };
-                (Some(path), String::new())
+            let (path, stream) = match endpoint.as_str() {
+                "stdout" | "stderr" | "-" => (None, endpoint),
+                _ => {
+                    let endpoint = match endpoint.starts_with("file:") {
+                        true => {
+                            let url = url::Url::parse(&endpoint).map_err(|_| invalid())?;
+                            if url.query().is_some()
+                                || url.fragment().is_some()
+                                || url.host_str().is_some_and(|host| host != "localhost")
+                            {
+                                return Err(invalid());
+                            }
+                            url.to_file_path().map_err(|_| invalid())?
+                        }
+                        false => {
+                            if endpoint.contains("://") {
+                                return Err(invalid());
+                            }
+                            PathBuf::from(endpoint)
+                        }
+                    };
+                    let base = options
+                        .working_directory
+                        .unwrap_or(std::env::current_dir()?);
+                    let path = match endpoint.is_absolute() {
+                        true => endpoint,
+                        false => base.join(endpoint),
+                    };
+                    let parent = path.parent().ok_or_else(invalid)?;
+                    fs::create_dir_all(parent)?;
+                    let path =
+                        fs::canonicalize(parent)?.join(path.file_name().ok_or_else(invalid)?);
+                    let path = match fs::canonicalize(&path) {
+                        Ok(resolved) => resolved,
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => path,
+                        Err(error) => return Err(error),
+                    };
+                    (Some(path), String::new())
+                }
             };
             let logger = Self {
                 log_name: name,
@@ -262,11 +266,10 @@ impl RuntimeLogger {
             self.emit(self.record(level, event, message, safe_fields))
         }));
         if matches!(result, Ok(Ok(()))) {
-            true
-        } else {
-            failure(&self.log_name, "log_write_failed");
-            false
+            return true;
         }
+        failure(&self.log_name, "log_write_failed");
+        false
     }
 
     fn archives(path: &Path) -> io::Result<Vec<(u32, PathBuf)>> {
@@ -278,8 +281,11 @@ impl RuntimeLogger {
         for entry in fs::read_dir(path.parent().ok_or_else(invalid)?)? {
             let entry = entry?;
             let name = entry.file_name();
-            let Some(suffix) = name.to_str().and_then(|name| name.strip_prefix(&prefix)) else {
-                continue;
+            let suffix = match name.to_str().and_then(|name| name.strip_prefix(&prefix)) {
+                Some(suffix) => suffix,
+                _ => {
+                    continue;
+                }
             };
             if suffix.is_empty()
                 || suffix.starts_with('0')
@@ -297,20 +303,23 @@ impl RuntimeLogger {
     }
 
     fn emit(&self, record: Value) -> io::Result<()> {
-        let bytes = if self.log_format == "human" {
-            human_record(&record).into_bytes()
-        } else {
-            let mut bytes = serde_json::to_vec(&record)?;
-            bytes.push(b'\n');
-            bytes
+        let bytes = match self.log_format.as_str() {
+            "human" => human_record(&record).into_bytes(),
+            _ => {
+                let mut bytes = serde_json::to_vec(&record)?;
+                bytes.push(b'\n');
+                bytes
+            }
         };
         let _guard = self.gate.lock().map_err(|_| invalid())?;
-        let Some(path) = &self.path else {
-            return if self.stream == "stderr" {
-                io::stderr().lock().write_all(&bytes)
-            } else {
-                io::stdout().lock().write_all(&bytes)
-            };
+        let path = match &self.path {
+            Some(path) => path,
+            _ => {
+                if self.stream == "stderr" {
+                    return io::stderr().lock().write_all(&bytes);
+                }
+                return io::stdout().lock().write_all(&bytes);
+            }
         };
         let _ownership = DestinationLock::acquire(path)?;
         self.check_presentation(path)?; // Never rotate/prune on a format mismatch.
@@ -340,14 +349,17 @@ impl RuntimeLogger {
                 {
                     if *number == self.max_files {
                         fs::remove_file(file)?;
-                    } else {
-                        fs::rename(file, archive_path(path, number + 1))?;
+                        continue;
                     }
+                    fs::rename(file, archive_path(path, number + 1))?;
                 }
-                if self.max_files == 0 {
-                    fs::remove_file(path)?;
-                } else {
-                    fs::rename(path, archive_path(path, 1))?;
+                match self.max_files {
+                    0 => {
+                        fs::remove_file(path)?;
+                    }
+                    _ => {
+                        fs::rename(path, archive_path(path, 1))?;
+                    }
                 }
             }
         }
@@ -372,8 +384,11 @@ impl RuntimeLogger {
         }
         let mut first = String::new();
         BufReader::new(File::open(path)?).read_line(&mut first)?;
-        let Some(first) = first.strip_suffix('\n') else {
-            return Err(invalid());
+        let first = match first.strip_suffix('\n') {
+            Some(first) => first,
+            _ => {
+                return Err(invalid());
+            }
         };
         if self.log_format == "human" && human_header(first) {
             return Ok(());
@@ -401,10 +416,9 @@ impl RuntimeLogger {
             .execution_outcome
             .map(|outcome| outcome.as_str())
             .unwrap_or("unknown");
-        let level = if matches!(outcome, "failure" | "cancelled") {
-            "ERROR"
-        } else {
-            "INFO"
+        let level = match outcome {
+            "failure" | "cancelled" => "ERROR",
+            _ => "INFO",
         };
         let trace_id = safe
             .log_context
@@ -450,11 +464,13 @@ fn human_text(value: &str, escape_backslash: bool) -> String {
     for c in value.chars() {
         if escape_backslash && c == '\\' {
             output.push_str("\\\\");
-        } else if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
-            let _ = write!(output, "\\u{:04x}", c as u32);
-        } else {
-            output.push(c);
+            continue;
         }
+        if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+            let _ = write!(output, "\\u{:04x}", c as u32);
+            continue;
+        }
+        output.push(c);
     }
     output
 }
@@ -482,25 +498,31 @@ fn human_record(record: &Value) -> String {
             for line in sql.split('\n') {
                 output.push_str(&format!("    {}\n", human_text(line, true)));
             }
-        } else {
-            output.push_str(&format!(
-                "  {}={}\n",
-                human_text(key, true),
-                human_text(&fields[key].to_string(), false)
-            ));
+            continue;
         }
+        output.push_str(&format!(
+            "  {}={}\n",
+            human_text(key, true),
+            human_text(&fields[key].to_string(), false)
+        ));
     }
     output
 }
 
 fn human_header(line: &str) -> bool {
-    let Some((timestamp, rest)) = line.split_once(' ') else {
-        return false;
+    let (timestamp, rest) = match line.split_once(' ') {
+        Some((timestamp, rest)) => (timestamp, rest),
+        _ => {
+            return false;
+        }
     };
     let utc = DateTime::parse_from_rfc3339(timestamp)
         .is_ok_and(|date| date.offset().local_minus_utc() == 0);
-    let Some((event, runtime)) = rest.rsplit_once(" runtime=") else {
-        return false;
+    let (event, runtime) = match rest.rsplit_once(" runtime=") {
+        Some((event, runtime)) => (event, runtime),
+        _ => {
+            return false;
+        }
     };
     utc && rest.starts_with("[TeaQL][")
         && !runtime.is_empty()
@@ -605,7 +627,10 @@ impl crate::UserContext {
         use futures_util::FutureExt;
         future.map(move |result| {
             let category = result.as_ref().err().map(classify);
-            let outcome = if result.is_ok() { "success" } else { "failure" };
+            let outcome = match result.is_ok() {
+                true => "success",
+                false => "failure",
+            };
             let level = match category {
                 None => "INFO",
                 Some("validation" | "authorization" | "conflict") => "WARN",
@@ -718,10 +743,9 @@ impl LocalLogScope {
             Some("validation" | "authorization" | "conflict") => "WARN",
             _ => "ERROR",
         };
-        let outcome = if error.is_none() {
-            "success"
-        } else {
-            "failure"
+        let outcome = match error.is_none() {
+            true => "success",
+            false => "failure",
         };
         let correlation =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.delegate.correlation()))

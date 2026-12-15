@@ -35,22 +35,26 @@ fn parse(bytes: &[u8], format: &str) -> Vec<Value> {
             let (event, runtime) = event.rsplit_once(" runtime=").unwrap();
             rows.push(json!({"timestamp":timestamp,"level":level,"log_name":scalar(name),"event":scalar(event),"runtime":runtime}));
             sql = None;
-        } else {
-            let row = rows.last_mut().expect("continuation without header");
-            if row.get("message").is_none() {
-                row["message"] = json!(scalar(&line[2..]));
-            } else if line == "  sql:" {
-                sql = Some(Vec::new());
-                row["sql"] = json!("");
-            } else if let Some(lines) = sql.as_mut().filter(|_| line.starts_with("    ")) {
-                lines.push(scalar(&line[4..]));
-                row["sql"] = json!(lines.join("\n"));
-            } else {
-                let (key, value) = line[2..].split_once('=').unwrap();
-                row[scalar(key)] = serde_json::from_str(value).unwrap();
-                sql = None;
-            }
+            continue;
         }
+        let row = rows.last_mut().expect("continuation without header");
+        if row.get("message").is_none() {
+            row["message"] = json!(scalar(&line[2..]));
+            continue;
+        }
+        if line == "  sql:" {
+            sql = Some(Vec::new());
+            row["sql"] = json!("");
+            continue;
+        }
+        if let Some(lines) = sql.as_mut().filter(|_| line.starts_with("    ")) {
+            lines.push(scalar(&line[4..]));
+            row["sql"] = json!(lines.join("\n"));
+            continue;
+        }
+        let (key, value) = line[2..].split_once('=').unwrap();
+        row[scalar(key)] = serde_json::from_str(value).unwrap();
+        sql = None;
     }
     for row in &rows {
         for key in EVENT_FIELDS {
@@ -119,9 +123,9 @@ fn ordinary_audit_remains_masked_when_plaintext_debug_is_acknowledged() {
                 let text = fs::read_to_string(&sensitive).unwrap();
                 assert!(text.contains("PRIVATE-AUDIT-BUSINESS"));
                 assert!(!text.contains("PASSWORD-CANARY"));
-            } else {
-                assert!(!sensitive.exists());
+                continue;
             }
+            assert!(!sensitive.exists());
         }
     }
 }
@@ -195,10 +199,9 @@ fn positive_retention_keeps_numeric_newest_order_and_whole_blocks() {
         }
         let path = log.path.as_ref().unwrap();
         for index in 0..3 {
-            let file = if index == 0 {
-                path.clone()
-            } else {
-                archive_path(path, index)
+            let file = match index {
+                0 => path.clone(),
+                _ => archive_path(path, index),
             };
             let rows = read(&file, format);
             assert_eq!(rows.len(), 1);
@@ -212,8 +215,11 @@ fn positive_retention_keeps_numeric_newest_order_and_whole_blocks() {
 
 #[test]
 fn presentation_stream_worker() {
-    let Ok(format) = std::env::var("TEAQL_PRESENTATION_STREAM_FORMAT") else {
-        return;
+    let format = match std::env::var("TEAQL_PRESENTATION_STREAM_FORMAT") {
+        Ok(format) => format,
+        _ => {
+            return;
+        }
     };
     let endpoint = std::env::var("TEAQL_PRESENTATION_STREAM_ENDPOINT").unwrap();
     io::stdout()
@@ -258,18 +264,19 @@ fn both_console_streams_use_the_selected_presentation() {
                 "{}",
                 String::from_utf8_lossy(&output.stderr)
             );
-            let rows = if endpoint == "stderr" {
-                parse(&output.stderr, format)
-            } else {
-                let stdout = std::str::from_utf8(&output.stdout).unwrap();
-                let body = stdout
-                    .split_once("TEAQL_STREAM_BEGIN\n")
-                    .unwrap()
-                    .1
-                    .split_once("TEAQL_STREAM_END\n")
-                    .unwrap()
-                    .0;
-                parse(body.as_bytes(), format)
+            let rows = match endpoint {
+                "stderr" => parse(&output.stderr, format),
+                _ => {
+                    let stdout = std::str::from_utf8(&output.stdout).unwrap();
+                    let body = stdout
+                        .split_once("TEAQL_STREAM_BEGIN\n")
+                        .unwrap()
+                        .1
+                        .split_once("TEAQL_STREAM_END\n")
+                        .unwrap()
+                        .0;
+                    parse(body.as_bytes(), format)
+                }
             };
             assert_eq!(rows.len(), 2);
             assert_eq!(rows[1]["level"], "WARN");
@@ -352,10 +359,9 @@ fn selection_precedence_freezing_default_paths_override_and_two_starts() {
             let result = RuntimeLogger::new(RuntimeLoggingOptions {
                 log_format: app.then(|| value.into()),
                 working_directory: Some(dir.0.clone()),
-                environment: Some(if app {
-                    BTreeMap::new()
-                } else {
-                    BTreeMap::from([("TEAQL_LOG_FORMAT".into(), value.into())])
+                environment: Some(match app {
+                    true => BTreeMap::new(),
+                    false => BTreeMap::from([("TEAQL_LOG_FORMAT".into(), value.into())]),
                 }),
                 ..Default::default()
             });
@@ -509,10 +515,13 @@ fn utf8_multiline_size_day_restart_archives_zero_and_oversized_events() {
                     .set_modified(SystemTime::now() - Duration::from_secs(172800))
                     .unwrap();
                 let before = fs::read(path).unwrap();
-                if restart {
-                    let _ = logger(&dir.0, &env);
-                } else {
-                    assert!(log.write("INFO", "day", "UTC rotation", json!({})));
+                match restart {
+                    true => {
+                        let _ = logger(&dir.0, &env);
+                    }
+                    false => {
+                        assert!(log.write("INFO", "day", "UTC rotation", json!({})));
+                    }
                 }
                 assert_eq!(fs::read(archive_path(path, 1)).unwrap(), before);
                 assert_eq!(read(path, format).len(), 1);
@@ -574,8 +583,11 @@ fn concurrent_threads_keep_sql_continuations_with_their_header() {
 }
 #[test]
 fn presentation_process_worker() {
-    let Ok(dir) = std::env::var("TEAQL_PRESENTATION_DIRECTORY") else {
-        return;
+    let dir = match std::env::var("TEAQL_PRESENTATION_DIRECTORY") {
+        Ok(dir) => dir,
+        _ => {
+            return;
+        }
     };
     let format = std::env::var("TEAQL_PRESENTATION_FORMAT").unwrap();
     let log = logger(
@@ -644,7 +656,10 @@ async fn mixed_format_rejection_precedes_rotation_and_preserves_business_result(
         let dir = TestDirectory::new();
         let log = Arc::new(logger(&dir.0, &[("TEAQL_LOG_FORMAT", format)]));
         let path = log.path.as_ref().unwrap();
-        let other = if format == "json" { "human" } else { "json" };
+        let other = match format {
+            "json" => "human",
+            _ => "json",
+        };
         let archive = archive_path(path, 10);
         fs::write(&archive, "preserve archive bytes").unwrap();
         let before = fs::read(path).unwrap();

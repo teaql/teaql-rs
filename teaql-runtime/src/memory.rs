@@ -281,15 +281,18 @@ where
             .lock()
             .map_err(|_| DataServiceError::Executor(MemoryDataServiceError::Poisoned))?;
         let rows = data.entry(command.entity.clone()).or_default();
-        let Some(row) = rows
+        let row = match rows
             .iter_mut()
             .find(|row| row.get(id_property) == Some(&command.id))
-        else {
-            return self.maybe_optimistic_conflict(
-                command.expected_version,
-                &command.entity,
-                &command.id,
-            );
+        {
+            Some(row) => row,
+            _ => {
+                return self.maybe_optimistic_conflict(
+                    command.expected_version,
+                    &command.entity,
+                    &command.id,
+                );
+            }
         };
 
         if let Some(expected) = command.expected_version {
@@ -321,26 +324,28 @@ where
         command: &DeleteCommand,
     ) -> Result<u64, DataServiceError<MemoryDataServiceError>> {
         let (id_property, version_property) = self.id_and_version_properties(&command.entity)?;
-        let next_version = if command.soft_delete {
-            crate::mutation_version::deleted(&command.entity, command.expected_version)
-                .map_err(DataServiceError::Runtime)?
-        } else {
-            None
+        let next_version = match command.soft_delete {
+            true => crate::mutation_version::deleted(&command.entity, command.expected_version)
+                .map_err(DataServiceError::Runtime)?,
+            false => None,
         };
         let mut data = self
             .data
             .lock()
             .map_err(|_| DataServiceError::Executor(MemoryDataServiceError::Poisoned))?;
         let rows = data.entry(command.entity.clone()).or_default();
-        let Some(index) = rows
+        let index = match rows
             .iter()
             .position(|row| row.get(id_property) == Some(&command.id))
-        else {
-            return self.maybe_optimistic_conflict(
-                command.expected_version,
-                &command.entity,
-                &command.id,
-            );
+        {
+            Some(index) => index,
+            _ => {
+                return self.maybe_optimistic_conflict(
+                    command.expected_version,
+                    &command.entity,
+                    &command.id,
+                );
+            }
         };
 
         if let Some(expected_version) = command.expected_version
@@ -387,16 +392,19 @@ where
             .lock()
             .map_err(|_| DataServiceError::Executor(MemoryDataServiceError::Poisoned))?;
         let rows = data.entry(command.entity.clone()).or_default();
-        let Some(row) = rows
+        let row = match rows
             .iter_mut()
             .find(|row| row.get(id_property) == Some(&command.id))
-        else {
-            return Err(DataServiceError::Runtime(
-                RuntimeError::OptimisticLockConflict {
-                    entity: command.entity.clone(),
-                    id: format!("{:?}", command.id),
-                },
-            ));
+        {
+            Some(row) => row,
+            _ => {
+                return Err(DataServiceError::Runtime(
+                    RuntimeError::OptimisticLockConflict {
+                        entity: command.entity.clone(),
+                        id: format!("{:?}", command.id),
+                    },
+                ));
+            }
         };
 
         if row.get(version_property) != Some(&Value::I64(command.expected_version)) {
@@ -450,9 +458,9 @@ where
         entity: &str,
         id: &Value,
     ) -> Result<u64, DataServiceError<MemoryDataServiceError>> {
-        let Some(_) = expected_version else {
+        if expected_version.is_none() {
             return Ok(0);
-        };
+        }
         Err(DataServiceError::Runtime(
             RuntimeError::OptimisticLockConflict {
                 entity: entity.to_owned(),
@@ -463,25 +471,25 @@ where
 }
 
 fn aggregate_alias(single_result: bool, alias: &str) -> String {
-    match single_result {
-        true => alias.to_owned(),
-        false => "count".to_owned(),
+    if single_result {
+        return alias.to_owned();
     }
+    "count".to_owned()
 }
 
 fn local_relation_aggregate_value(rows: &[CompactRow], aggregate: &RelationAggregate) -> Value {
-    match aggregate.single_result {
-        true => rows
+    if aggregate.single_result {
+        return rows
             .first()
             .map(local_single_relation_aggregate_value)
-            .unwrap_or_else(|| default_aggregate_value(aggregate)),
-        false => Value::List(
-            rows.iter()
-                .cloned()
-                .map(|row| Value::object(row.into_map()))
-                .collect(),
-        ),
+            .unwrap_or_else(|| default_aggregate_value(aggregate));
     }
+    Value::List(
+        rows.iter()
+            .cloned()
+            .map(|row| Value::object(row.into_map()))
+            .collect(),
+    )
 }
 
 fn local_single_relation_aggregate_value(row: &CompactRow) -> Value {
@@ -552,18 +560,24 @@ fn eval_function(
 ) -> Result<Value, MemoryDataServiceError> {
     match function {
         ExprFunction::Identity => {
-            let [argument] = args else {
-                return Err(MemoryDataServiceError::UnsupportedExpression(
-                    "IDENTITY expects exactly one argument".into(),
-                ));
+            let argument = match args {
+                [argument] => argument,
+                _ => {
+                    return Err(MemoryDataServiceError::UnsupportedExpression(
+                        "IDENTITY expects exactly one argument".into(),
+                    ));
+                }
             };
             eval_value(argument, row)
         }
         ExprFunction::Soundex => {
-            let [arg] = args else {
-                return Err(MemoryDataServiceError::UnsupportedExpression(
-                    "SOUNDEX expects exactly one argument".to_owned(),
-                ));
+            let arg = match args {
+                [arg] => arg,
+                _ => {
+                    return Err(MemoryDataServiceError::UnsupportedExpression(
+                        "SOUNDEX expects exactly one argument".to_owned(),
+                    ));
+                }
             };
             match eval_value(arg, row)? {
                 Value::Text(value) => Ok(Value::Text(soundex(&value))),
@@ -574,10 +588,13 @@ fn eval_function(
             }
         }
         ExprFunction::Gbk => {
-            let [arg] = args else {
-                return Err(MemoryDataServiceError::UnsupportedExpression(
-                    "GBK expects exactly one argument".to_owned(),
-                ));
+            let arg = match args {
+                [arg] => arg,
+                _ => {
+                    return Err(MemoryDataServiceError::UnsupportedExpression(
+                        "GBK expects exactly one argument".to_owned(),
+                    ));
+                }
             };
             eval_value(arg, row)
         }
@@ -674,8 +691,11 @@ fn soundex(value: &str) -> String {
         .chars()
         .filter(|ch| ch.is_ascii_alphabetic())
         .map(|ch| ch.to_ascii_uppercase());
-    let Some(first) = letters.next() else {
-        return "0000".to_owned();
+    let first = match letters.next() {
+        Some(first) => first,
+        _ => {
+            return "0000".to_owned();
+        }
     };
 
     let mut output = String::with_capacity(4);
@@ -737,8 +757,11 @@ fn apply_ordering(rows: &mut [CompactRow], query: &SelectQuery) {
 }
 
 fn apply_slice(rows: Vec<CompactRow>, query: &SelectQuery) -> Vec<CompactRow> {
-    let Some(slice) = query.slice else {
-        return rows;
+    let slice = match query.slice {
+        Some(slice) => slice,
+        _ => {
+            return rows;
+        }
     };
     let offset = usize::try_from(slice.offset).unwrap_or(usize::MAX);
     let limit = slice
@@ -829,8 +852,11 @@ fn aggregate_rows(
             Ok(output)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let Some(having) = &query.having else {
-        return Ok(rows);
+    let having = match &query.having {
+        Some(having) => having,
+        _ => {
+            return Ok(rows);
+        }
     };
     rows.into_iter()
         .filter_map(|row| match eval_filter(having, &row) {
@@ -927,11 +953,10 @@ fn numeric_avg(rows: &[&CompactRow], field: &str) -> Result<Value, MemoryDataSer
             }
         }
     }
-    Ok(if count > 0 {
-        Value::Decimal(sum / Decimal::from(count))
-    } else {
-        Value::Null
-    })
+    if count == 0 {
+        return Ok(Value::Null);
+    }
+    Ok(Value::Decimal(sum / Decimal::from(count)))
 }
 
 fn decimal_from_f64(value: f64) -> Decimal {
@@ -976,10 +1001,7 @@ fn numeric_variance(
             diff * diff
         })
         .sum::<f64>();
-    let denominator = match sample {
-        true => count - 1,
-        false => count,
-    } as f64;
+    let denominator = (count - usize::from(sample)) as f64;
     Ok(Value::Decimal(decimal_from_f64(sum / denominator)))
 }
 
@@ -1044,10 +1066,13 @@ fn min_max(rows: &[&CompactRow], field: &str, max: bool) -> Result<Value, Memory
         match &selected {
             None => selected = Some(value.clone()),
             Some(current) => {
-                let Some(ordering) = compare_values(value, current) else {
-                    return Err(MemoryDataServiceError::UnsupportedAggregate(format!(
-                        "MIN/MAX does not support {value:?}"
-                    )));
+                let ordering = match compare_values(value, current) {
+                    Some(ordering) => ordering,
+                    _ => {
+                        return Err(MemoryDataServiceError::UnsupportedAggregate(format!(
+                            "MIN/MAX does not support {value:?}"
+                        )));
+                    }
                 };
                 if (max && ordering == Ordering::Greater) || (!max && ordering == Ordering::Less) {
                     selected = Some(value.clone());

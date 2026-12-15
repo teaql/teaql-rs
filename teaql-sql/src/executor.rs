@@ -251,8 +251,11 @@ fn decode_statistical_stream<'a, E: std::error::Error + Send + Sync + 'static>(
     plan: Option<teaql_core::aggregation_plan::StatisticalPlan>,
 ) -> teaql_data_service::QueryStream<'a, SqlExecutorError<E>> {
     use futures_util::StreamExt;
-    let Some(plan) = plan else {
-        return source;
+    let plan = match plan {
+        Some(plan) => plan,
+        _ => {
+            return source;
+        }
     };
     Box::pin(source.map(move |chunk| {
         let mut chunk = chunk?;
@@ -582,31 +585,39 @@ fn collect_expr_params(
         }
         Expr::Binary { left, op, right } => {
             collect_expr_params(left, params, large_in_uses_array_param);
-            if let Some((pattern, original)) = crate::bindings::like_operand(*op, right) {
-                params.push_like_pattern(pattern, original);
-            } else if let Expr::Value(Value::List(values)) = right.as_ref()
-                && matches!(
-                    op,
-                    teaql_core::BinaryOp::In
-                        | teaql_core::BinaryOp::NotIn
-                        | teaql_core::BinaryOp::InLarge
-                        | teaql_core::BinaryOp::NotInLarge
-                )
-            {
-                if large_in_uses_array_param
-                    && matches!(
-                        op,
-                        teaql_core::BinaryOp::InLarge | teaql_core::BinaryOp::NotInLarge
-                    )
-                {
-                    params.push(Value::List(values.clone()));
-                } else {
-                    for value in values {
-                        params.push(value.clone());
-                    }
+            match crate::bindings::like_operand(*op, right) {
+                Some((pattern, original)) => {
+                    params.push_like_pattern(pattern, original);
                 }
-            } else {
-                collect_expr_params(right, params, large_in_uses_array_param);
+                _ => match right.as_ref() {
+                    Expr::Value(Value::List(values))
+                        if matches!(
+                            op,
+                            teaql_core::BinaryOp::In
+                                | teaql_core::BinaryOp::NotIn
+                                | teaql_core::BinaryOp::InLarge
+                                | teaql_core::BinaryOp::NotInLarge
+                        ) =>
+                    {
+                        match large_in_uses_array_param
+                            && matches!(
+                                op,
+                                teaql_core::BinaryOp::InLarge | teaql_core::BinaryOp::NotInLarge
+                            ) {
+                            true => {
+                                params.push(Value::List(values.clone()));
+                            }
+                            false => {
+                                for value in values {
+                                    params.push(value.clone());
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        collect_expr_params(right, params, large_in_uses_array_param);
+                    }
+                },
             }
         }
         Expr::SubQuery {
@@ -777,10 +788,9 @@ mod tests {
             {
                 let lhs = self.compile_expr(entity, left, params)?;
                 params.push(Value::List(values.clone()));
-                let operator = if op == teaql_core::BinaryOp::InLarge {
-                    "= ANY"
-                } else {
-                    "<> ALL"
+                let operator = match op {
+                    teaql_core::BinaryOp::InLarge => "= ANY",
+                    _ => "<> ALL",
                 };
                 return Ok(format!("({lhs} {operator}(${}))", params.len()));
             }
@@ -1020,9 +1030,9 @@ mod tests {
             if let Some(Expr::SubQuery { query, .. }) = &cached[0].1.filter {
                 assert!(query.request_scope().is_none());
                 assert!(query.comment.is_none());
-            } else {
-                panic!("cache lost membership shape");
+                continue;
             }
+            panic!("cache lost membership shape");
         }
         assert_eq!(
             count.load(Ordering::Relaxed),
@@ -1759,11 +1769,14 @@ where
         query: &SelectQuery,
         values: &[Value],
     ) -> Result<Option<QueryResult>, SqlExecutorError<T::Error>> {
-        let (Some(first_query), Some(second_query)) = (
+        let (first_query, second_query) = match (
             scalar_partition_probe_query(query, values[0].clone()),
             scalar_partition_probe_query(query, values[1].clone()),
-        ) else {
-            return Ok(None);
+        ) {
+            (Some(first_query), Some(second_query)) => (first_query, second_query),
+            _ => {
+                return Ok(None);
+            }
         };
         let first = self
             .compile_select_cached(entity, &first_query)
@@ -1773,13 +1786,16 @@ where
             &second_query,
             self.dialect.large_in_uses_array_param(),
         );
-        let Some(param_index) = first
+        let param_index = match first
             .params
             .iter()
             .zip(second_params.iter())
             .position(|(left, right)| left != right)
-        else {
-            return Ok(None);
+        {
+            Some(param_index) => param_index,
+            _ => {
+                return Ok(None);
+            }
         };
         let mut rows = self
             .transport
@@ -1941,8 +1957,11 @@ fn normalize_exact_decimal_aggregates(
         normalize_decimal_alias(rows, &aggregate.alias)?;
     }
     for projection in &query.expr_projection {
-        let Expr::Function { function, args } = &projection.expr else {
-            continue;
+        let (function, args) = match &projection.expr {
+            Expr::Function { function, args } => (function, args),
+            _ => {
+                continue;
+            }
         };
         if !matches!(
             function,
@@ -1950,8 +1969,11 @@ fn normalize_exact_decimal_aggregates(
         ) {
             continue;
         }
-        let [Expr::Column(field)] = args.as_slice() else {
-            continue;
+        let field = match args.as_slice() {
+            [Expr::Column(field)] => field,
+            _ => {
+                continue;
+            }
         };
         if entity
             .property_by_name(field)
@@ -2109,28 +2131,28 @@ where
         .map_err(SqlExecutorError::Transport)?;
     let end = SystemTime::now();
 
-    let persisted_snapshot = if affected_rows == 1 {
-        if let Some(id) = persisted_id {
-            let query = SelectQuery::new(entity_name.clone())
-                .filter(Expr::and([Expr::eq("id", id), guard.clone()]));
-            let compiled_readback =
-                compile_select_with_cache(dialect, select_plan_cache, entity, &query)
-                    .map_err(SqlExecutorError::Compile)?;
-            let mut rows = transport
-                .fetch_all_compact_sql(&compiled_readback)
-                .await
-                .map_err(SqlExecutorError::Transport)?;
-            if rows.len() != 1 {
-                return Err(SqlExecutorError::PersistedRecord(format!(
-                    "persisted {entity_name} record could not be read back"
-                )));
+    let persisted_snapshot = match affected_rows {
+        1 => match persisted_id {
+            Some(id) => {
+                let query = SelectQuery::new(entity_name.clone())
+                    .filter(Expr::and([Expr::eq("id", id), guard.clone()]));
+                let compiled_readback =
+                    compile_select_with_cache(dialect, select_plan_cache, entity, &query)
+                        .map_err(SqlExecutorError::Compile)?;
+                let mut rows = transport
+                    .fetch_all_compact_sql(&compiled_readback)
+                    .await
+                    .map_err(SqlExecutorError::Transport)?;
+                if rows.len() != 1 {
+                    return Err(SqlExecutorError::PersistedRecord(format!(
+                        "persisted {entity_name} record could not be read back"
+                    )));
+                }
+                rows.pop().map(|row| EntitySnapshot::from(row.into_map()))
             }
-            rows.pop().map(|row| EntitySnapshot::from(row.into_map()))
-        } else {
-            None
-        }
-    } else {
-        None
+            _ => None,
+        },
+        _ => None,
     };
 
     let metadata = ExecutionMetadata {
@@ -2646,12 +2668,15 @@ impl<
             .ok_or_else(|| SqlCompileError::UnknownEntity(request.query.entity.clone()))
             .and_then(|entity| {
                 if request.query.requires_statistical_plan() {
-                    compile_layered_statistics(&self.dialect, &self.schema_provider, &request.query)
-                        .map(|(plan, compiled)| (Some(plan), compiled))
-                } else {
-                    self.compile_select_cached(&entity, &request.query)
-                        .map(|compiled| (None, compiled))
+                    return compile_layered_statistics(
+                        &self.dialect,
+                        &self.schema_provider,
+                        &request.query,
+                    )
+                    .map(|(plan, compiled)| (Some(plan), compiled));
                 }
+                self.compile_select_cached(&entity, &request.query)
+                    .map(|compiled| (None, compiled))
             });
         let (plan, compiled) = match compiled {
             Ok(compiled) => compiled,
@@ -2688,12 +2713,14 @@ impl<
                 }));
             }
         };
-        let compiled = if request.query.requires_statistical_plan() {
-            compile_layered_statistics(&self.dialect, &self.schema_provider, &request.query)
-                .map(|(plan, compiled)| (Some(plan), compiled))
-        } else {
-            self.compile_select_cached(&entity, &request.query)
-                .map(|compiled| (None, compiled))
+        let compiled = match request.query.requires_statistical_plan() {
+            true => {
+                compile_layered_statistics(&self.dialect, &self.schema_provider, &request.query)
+                    .map(|(plan, compiled)| (Some(plan), compiled))
+            }
+            false => self
+                .compile_select_cached(&entity, &request.query)
+                .map(|compiled| (None, compiled)),
         };
         match compiled {
             Ok((plan, compiled)) => decode_statistical_stream(

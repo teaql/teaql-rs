@@ -94,53 +94,60 @@ pub fn normalize_dynamic_search(
         warnings: vec![],
     };
     for (path, predicate) in filters {
-        let (operator, value) = if let Some(parts) = predicate.as_object() {
-            if parts.len() != 1 {
-                return Err(DynamicSearchError("Malformed dynamic search operator"));
+        let (operator, value) = match predicate.as_object() {
+            Some(parts) => {
+                if parts.len() != 1 {
+                    return Err(DynamicSearchError("Malformed dynamic search operator"));
+                }
+                let (op, val) = parts.iter().next().unwrap();
+                if ![
+                    "$eq",
+                    "$ne",
+                    "$gt",
+                    "$gte",
+                    "$lt",
+                    "$lte",
+                    "$in",
+                    "$notIn",
+                    "$contains",
+                ]
+                .contains(&op.as_str())
+                {
+                    return Err(DynamicSearchError("Unsupported dynamic search operator"));
+                }
+                (op.as_str(), val)
             }
-            let (op, val) = parts.iter().next().unwrap();
-            if ![
-                "$eq",
-                "$ne",
-                "$gt",
-                "$gte",
-                "$lt",
-                "$lte",
-                "$in",
-                "$notIn",
-                "$contains",
-            ]
-            .contains(&op.as_str())
-            {
-                return Err(DynamicSearchError("Unsupported dynamic search operator"));
-            }
-            (op.as_str(), val)
-        } else {
-            ("$eq", predicate)
+            _ => ("$eq", predicate),
         };
         if matches!(operator, "$in" | "$notIn")
             && !value.as_array().is_some_and(|values| values.len() <= 1000)
         {
             return Err(DynamicSearchError("Invalid or oversized search value list"));
         }
-        let Some(kind) = field_type(path, entity, models)? else {
-            result.warnings.push(warning(entity, "FILTER", path));
-            continue;
+        let kind = match field_type(path, entity, models)? {
+            Some(kind) => kind,
+            _ => {
+                result.warnings.push(warning(entity, "FILTER", path));
+                continue;
+            }
         };
         if operator == "$contains" && kind != "string" {
             return Err(DynamicSearchError(
                 "String operator requires a string field",
             ));
         }
-        if let Some(items) = value.as_array() {
-            if !matches!(operator, "$in" | "$notIn") {
-                return Err(DynamicSearchError("Unexpected search value list"));
+        match value.as_array() {
+            Some(items) => {
+                if !matches!(operator, "$in" | "$notIn") {
+                    return Err(DynamicSearchError("Unexpected search value list"));
+                }
+                for item in items {
+                    validate_scalar(item, kind)?;
+                }
             }
-            for item in items {
-                validate_scalar(item, kind)?;
+            _ => {
+                validate_scalar(value, kind)?;
             }
-        } else {
-            validate_scalar(value, kind)?;
         }
         result.filters.push(DynamicSearchFilter {
             field_path: path.clone(),
@@ -165,12 +172,12 @@ pub fn normalize_dynamic_search(
         }
         if field_type(path, entity, models)?.is_none() {
             result.warnings.push(warning(entity, "ORDER_BY", path));
-        } else {
-            result.orders.push(DynamicSearchOrder {
-                field_path: path.into(),
-                descending: direction == "desc",
-            });
+            continue;
         }
+        result.orders.push(DynamicSearchOrder {
+            field_path: path.into(),
+            descending: direction == "desc",
+        });
     }
     emit(&result.warnings, warn);
     Ok(result)
@@ -222,8 +229,11 @@ fn field_type<'a>(path: &str, entity: &str, models: &'a SearchModels) -> Result<
     }
     let mut model = &models[entity];
     for part in &parts[..parts.len() - 1] {
-        let Some(target) = model.relations.get(*part) else {
-            return Ok(None);
+        let target = match model.relations.get(*part) {
+            Some(target) => target,
+            _ => {
+                return Ok(None);
+            }
         };
         model = models.get(target).ok_or(DynamicSearchError(
             "Invalid trusted search relation metadata",
@@ -254,10 +264,9 @@ fn validate_scalar(value: &Value, kind: &str) -> Result<()> {
         _ => false,
     };
     if valid {
-        Ok(())
-    } else {
-        Err(DynamicSearchError("Invalid value for known search field"))
+        return Ok(());
     }
+    Err(DynamicSearchError("Invalid value for known search field"))
 }
 fn decimal_text(text: &str) -> bool {
     let text = text
@@ -285,13 +294,16 @@ fn emit(
     for warning in warnings {
         if let Some(ref mut sink) = warn {
             sink(warning);
-        } else if let Ok(json) = serde_json::to_string(&serde_json::json!({
+            continue;
+        }
+        if let Ok(json) = serde_json::to_string(&serde_json::json!({
             "code": warning.code,
             "entity": warning.entity,
             "clause": warning.clause,
             "fieldPath": "<omitted>",
         })) {
             eprintln!("{json}");
+            continue;
         }
     }
 }

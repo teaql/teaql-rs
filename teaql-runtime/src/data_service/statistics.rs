@@ -28,10 +28,9 @@ where
         if teaql_core::aggregation_plan::has_nested_statistics(&root)
             .map_err(|error| RuntimeError::Graph(error.to_string()))?
         {
-            self.prepare_statistical_layers(root)
-        } else {
-            Ok(root)
+            return self.prepare_statistical_layers(root);
         }
+        Ok(root)
     }
 
     fn prepare_statistical_children(
@@ -138,16 +137,15 @@ where
                 }
                 // Ordinary wrappers retain their own request boundary, but are
                 // not aggregate operations merely because a descendant is one.
-                let parent_scope = if query.has_aggregate_projection()
+                let parent_scope = match query.has_aggregate_projection()
                     || !query.object_group_bys.is_empty()
                     || !query.group_by.is_empty()
                 {
-                    scope.derive_operation(
+                    true => scope.derive_operation(
                         &target.name,
                         QueryOperation::framework(QueryOperationKind::Aggregate),
-                    )
-                } else {
-                    scope.clone()
+                    ),
+                    false => scope.clone(),
                 };
                 let child_scope =
                     parent_scope.derive_child(&target.name, query.comment.as_deref())?;

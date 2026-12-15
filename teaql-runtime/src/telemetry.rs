@@ -203,8 +203,11 @@ impl FailOpenRuntimeTelemetryPropagationContext {
     pub async fn run<F: Future>(&self, future: F) -> F::Output {
         futures_util::pin_mut!(future);
         futures_util::future::poll_fn(|task_context| {
-            let Some(delegate) = self.delegate.as_ref() else {
-                return future.as_mut().poll(task_context);
+            let delegate = match self.delegate.as_ref() {
+                Some(delegate) => delegate,
+                _ => {
+                    return future.as_mut().poll(task_context);
+                }
             };
             let mut result = None;
             let mut invoked = false;
@@ -273,13 +276,19 @@ impl FailOpenRuntimeTelemetryScope {
             .flatten()
     }
     pub fn with_context(&self, callback: &mut dyn FnMut()) {
-        let Ok(delegate) = self.delegate.lock() else {
-            callback();
-            return;
+        let delegate = match self.delegate.lock() {
+            Ok(delegate) => delegate,
+            _ => {
+                callback();
+                return;
+            }
         };
-        let Some(scope) = delegate.as_ref() else {
-            callback();
-            return;
+        let scope = match delegate.as_ref() {
+            Some(scope) => scope,
+            _ => {
+                callback();
+                return;
+            }
         };
         let mut invoked = false;
         let mut completed = false;
@@ -295,14 +304,13 @@ impl FailOpenRuntimeTelemetryScope {
         // Resume a business panic only after releasing our lock. The adapter
         // mutex must not become poisoned by a caller's stream/future panic.
         drop(delegate);
-        if let Err(payload) = result {
-            if invoked && !completed {
-                std::panic::resume_unwind(payload);
-            }
-            if !invoked {
-                callback();
-            }
-        } else if !invoked {
+        if let Err(payload) = result
+            && invoked
+            && !completed
+        {
+            std::panic::resume_unwind(payload);
+        }
+        if !invoked {
             callback();
         }
     }
@@ -335,11 +343,17 @@ impl FailOpenRuntimeTelemetryScope {
     }
 
     fn finish(&self, action: impl FnOnce(&mut dyn RuntimeTelemetryScope)) {
-        let Ok(mut delegate) = self.delegate.lock() else {
-            return;
+        let mut delegate = match self.delegate.lock() {
+            Ok(delegate) => delegate,
+            _ => {
+                return;
+            }
         };
-        let Some(mut scope) = delegate.take() else {
-            return;
+        let mut scope = match delegate.take() {
+            Some(scope) => scope,
+            _ => {
+                return;
+            }
         };
         let _ = catch_unwind(AssertUnwindSafe(|| action(scope.as_mut())));
     }

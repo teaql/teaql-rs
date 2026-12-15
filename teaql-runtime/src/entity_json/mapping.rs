@@ -174,12 +174,15 @@ impl EntityJsonMapping<'_> {
         payload: &str,
         profile: JsonFieldNamingProfile,
     ) -> Result<Vec<T>, Error> {
-        let input::Node::Array(nodes) = input::parse(payload, self.model.limits)? else {
-            return Err(failure(
-                "WIRE_ENTITY_ARRAY_REQUIRED",
-                &ObjectLocation::root(),
-                "",
-            ));
+        let nodes = match input::parse(payload, self.model.limits)? {
+            input::Node::Array(nodes) => nodes,
+            _ => {
+                return Err(failure(
+                    "WIRE_ENTITY_ARRAY_REQUIRED",
+                    &ObjectLocation::root(),
+                    "",
+                ));
+            }
         };
         let values = nodes
             .into_iter()

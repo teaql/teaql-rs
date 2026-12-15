@@ -46,15 +46,18 @@ impl<T, E> GeneratedStream<'_, T, E> {
     fn finish(&mut self, error_type: Option<&str>) {
         // Release the physical cursor inside its carried request context before
         // ending the logical root. SQL diagnostics already carry actual IDs.
-        if let Some(scope) = &self.scope {
-            crate::telemetry_sql::with_generated_execution_context(
-                self.context,
-                scope,
-                self.factory.as_ref(),
-                || drop(self.source.take()),
-            );
-        } else {
-            drop(self.source.take());
+        match &self.scope {
+            Some(scope) => {
+                crate::telemetry_sql::with_generated_execution_context(
+                    self.context,
+                    scope,
+                    self.factory.as_ref(),
+                    || drop(self.source.take()),
+                );
+            }
+            _ => {
+                drop(self.source.take());
+            }
         }
         if let Some(scope) = self.scope.take() {
             let attributes =
@@ -74,8 +77,11 @@ impl<T, E> Stream for GeneratedStream<'_, T, E> {
     type Item = Result<T, E>;
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
-        let Some(source) = this.source.as_mut() else {
-            return Poll::Ready(None);
+        let source = match this.source.as_mut() {
+            Some(source) => source,
+            _ => {
+                return Poll::Ready(None);
+            }
         };
         let scope = this.scope.get_or_insert_with(|| {
             this.context.start_runtime_operation(
@@ -107,10 +113,9 @@ impl<T, E> Stream for GeneratedStream<'_, T, E> {
 
 impl<T, E> Drop for GeneratedStream<'_, T, E> {
     fn drop(&mut self) {
-        self.finish(Some(if std::thread::panicking() {
-            "stream_query_error"
-        } else {
-            "stream_cancelled"
+        self.finish(Some(match std::thread::panicking() {
+            true => "stream_query_error",
+            false => "stream_cancelled",
         }));
     }
 }

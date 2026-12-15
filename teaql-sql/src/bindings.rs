@@ -102,8 +102,11 @@ pub(crate) fn field_policy(entity: &EntityDescriptor, field: &str) -> Policy {
 /// compares against an explicitly retained operand; it never infers one by
 /// removing wildcard or escape characters from an arbitrary SQL pattern.
 pub(crate) fn like_operand(op: BinaryOp, right: &Expr) -> Option<(&str, &str)> {
-    let Expr::LikePattern { pattern, original } = right else {
-        return None;
+    let (pattern, original) = match right {
+        Expr::LikePattern { pattern, original } => (pattern, original),
+        _ => {
+            return None;
+        }
     };
     (matches!(op, BinaryOp::Like | BinaryOp::NotLike)
         && (pattern == &format!("%{original}%")

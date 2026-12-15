@@ -24,9 +24,9 @@ pub fn canonical_id_space_entity(entity: &str) -> String {
                 result.push('_');
             }
             result.push(character.to_ascii_lowercase());
-        } else {
-            result.push(character);
+            continue;
         }
+        result.push(character);
     }
     result
 }
@@ -140,6 +140,18 @@ impl SnowflakeIdGenerator {
         Ok(now.as_millis() as u64)
     }
 
+    fn advance_sequence(state: &mut SnowflakeState, timestamp: u64) -> Result<u64, RuntimeError> {
+        if timestamp != state.last_timestamp {
+            state.sequence = 0;
+            return Ok(timestamp);
+        }
+        state.sequence = (state.sequence + 1) & Self::SEQUENCE_MASK;
+        if state.sequence == 0 {
+            return Self::wait_until_next_millis(state.last_timestamp);
+        }
+        Ok(timestamp)
+    }
+
     fn wait_until_next_millis(last_timestamp: u64) -> Result<u64, RuntimeError> {
         loop {
             let timestamp = Self::current_millis()?;
@@ -163,16 +175,7 @@ impl InternalIdGenerator for SnowflakeIdGenerator {
             timestamp = Self::wait_until_next_millis(state.last_timestamp)?;
         }
 
-        match timestamp == state.last_timestamp {
-            true => {
-                state.sequence = (state.sequence + 1) & Self::SEQUENCE_MASK;
-                if state.sequence == 0 {
-                    timestamp = Self::wait_until_next_millis(state.last_timestamp)?;
-                }
-            }
-            false => state.sequence = 0,
-        }
-
+        timestamp = Self::advance_sequence(&mut state, timestamp)?;
         state.last_timestamp = timestamp;
 
         let relative_timestamp = timestamp.checked_sub(self.epoch_millis).ok_or_else(|| {

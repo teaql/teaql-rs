@@ -193,15 +193,16 @@ mod tests {
             UserContext::new(),
             UserContext::new().with_active_root("OtherType", 1),
         ] {
-            let Err(RuntimeError::Check(results)) = validate_values(
+            let results = match validate_values(
                 &context,
                 &descriptor(),
                 &values(Value::U64(1)),
                 Some(&original(Value::U64(1))),
                 false,
                 &ObjectLocation::root().member("items").element(0),
-            ) else {
-                panic!("root accepted")
+            ) {
+                Err(RuntimeError::Check(results)) => results,
+                _ => panic!("root accepted"),
             };
             assert_eq!(results[0].rule, crate::CheckRule::ContextRootMissing);
             assert_eq!(results[0].location.instance_path(), "/items/0/scope");
@@ -303,10 +304,9 @@ mod tests {
         node.operation = GraphOperation::Reference;
         let root = crate::EntityRuntimeState::default();
         root.mark_as_delete(crate::EntityKey::new_static("Document", 42u64));
-        let Err(RuntimeError::Check(results)) =
-            validate(&context, &node, &ObjectLocation::root(), Some(&root))
-        else {
-            panic!("deleted pending node skipped")
+        let results = match validate(&context, &node, &ObjectLocation::root(), Some(&root)) {
+            Err(RuntimeError::Check(results)) => results,
+            _ => panic!("deleted pending node skipped"),
         };
         assert_eq!(results[0].entity_type.as_deref(), Some("Document"));
         assert_eq!(results[0].rule, crate::CheckRule::ContextRootMissing);
@@ -372,10 +372,9 @@ mod tests {
         child.values = values(Value::U64(1));
         child.original_values = Some(original(Value::U64(1)));
         node.relations.insert("items".into(), vec![child]);
-        let Err(RuntimeError::Check(results)) =
-            preflight_graph(&context, &mut node, &ObjectLocation::root(), None)
-        else {
-            panic!("child ownership accepted")
+        let results = match preflight_graph(&context, &mut node, &ObjectLocation::root(), None) {
+            Err(RuntimeError::Check(results)) => results,
+            _ => panic!("child ownership accepted"),
         };
         assert_eq!(results[0].location.instance_path(), "/items/0/scope");
     }
@@ -468,10 +467,9 @@ mod loaded_path_regression {
     fn materialized_context_mismatch_retains_selected_sparse_ancestor_path() {
         let (context, state, node) = materialized_shortcut_fixture();
         let before = state.current_change_set();
-        let Err(RuntimeError::Check(results)) =
-            validate(&context, &node, &ObjectLocation::root(), Some(&state))
-        else {
-            panic!("wrong ownership accepted")
+        let results = match validate(&context, &node, &ObjectLocation::root(), Some(&state)) {
+            Err(RuntimeError::Check(results)) => results,
+            _ => panic!("wrong ownership accepted"),
         };
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].rule, crate::CheckRule::ContextRootMismatch);
@@ -490,9 +488,9 @@ mod loaded_path_regression {
     fn selected_context_error_path_keeps_the_callers_base_location() {
         let (context, state, node) = materialized_shortcut_fixture();
         let base = ObjectLocation::root().member("batch").element(2);
-        let Err(RuntimeError::Check(results)) = validate(&context, &node, &base, Some(&state))
-        else {
-            panic!("wrong ownership accepted")
+        let results = match validate(&context, &node, &base, Some(&state)) {
+            Err(RuntimeError::Check(results)) => results,
+            _ => panic!("wrong ownership accepted"),
         };
         assert_eq!(
             results[0].location.instance_path(),
@@ -504,10 +502,9 @@ mod loaded_path_regression {
     fn ownership_errors_without_a_selected_view_keep_the_mutation_graph_path() {
         let (context, _, node) = materialized_shortcut_fixture();
         let state = crate::EntityRuntimeState::default();
-        let Err(RuntimeError::Check(results)) =
-            validate(&context, &node, &ObjectLocation::root(), Some(&state))
-        else {
-            panic!("wrong ownership accepted")
+        let results = match validate(&context, &node, &ObjectLocation::root(), Some(&state)) {
+            Err(RuntimeError::Check(results)) => results,
+            _ => panic!("wrong ownership accepted"),
         };
         assert_eq!(results[0].location.instance_path(), "/documents/0/scope");
     }
@@ -566,8 +563,11 @@ mod loaded_path_regression {
         let node = GraphNode::new("Portfolio").value("id", 1_u64);
         let before = root.current_change_set();
         let outcome = validate(&context, &node, &ObjectLocation::root(), Some(&root));
-        let Err(RuntimeError::Check(violations)) = outcome else {
-            panic!("The sparse modified child must be rejected: {outcome:?}");
+        let violations = match outcome {
+            Err(RuntimeError::Check(violations)) => violations,
+            _ => {
+                panic!("The sparse modified child must be rejected: {outcome:?}");
+            }
         };
         assert_eq!(violations[0].entity_type.as_deref(), Some("Document"));
         assert_eq!(violations[0].location.instance_path(), "/documents/0/scope");
@@ -613,22 +613,26 @@ fn visit(
                 // route actually selected by Q. Resolve that route only after
                 // a pure ownership failure: successful saves do not index the
                 // loaded graph, and no customizable Fix/Checker is run twice.
-                let selected = if matches!(&outcome, Err(RuntimeError::Check(_))) {
-                    selected_error_location(root, key.as_ref(), origin)
-                } else {
-                    None
+                let selected = match &outcome {
+                    Err(RuntimeError::Check(_)) => {
+                        selected_error_location(root, key.as_ref(), origin)
+                    }
+                    _ => None,
                 };
-                if let Some(selected) = selected.filter(|selected| selected != location) {
-                    validate_values(
-                        context,
-                        descriptor,
-                        &node.values,
-                        original.as_ref(),
-                        node.operation == GraphOperation::Create,
-                        &selected,
-                    )?;
-                } else {
-                    outcome?;
+                match selected.filter(|selected| selected != location) {
+                    Some(selected) => {
+                        validate_values(
+                            context,
+                            descriptor,
+                            &node.values,
+                            original.as_ref(),
+                            node.operation == GraphOperation::Create,
+                            &selected,
+                        )?;
+                    }
+                    _ => {
+                        outcome?;
+                    }
                 }
             }
             if let Some(key) = key {
@@ -683,8 +687,11 @@ fn validate_values(
 ) -> Result<(), RuntimeError> {
     let mut results = Vec::new();
     for property in &descriptor.properties {
-        let Some(target) = &property.context_root_entity else {
-            continue;
+        let target = match &property.context_root_entity {
+            Some(target) => target,
+            _ => {
+                continue;
+            }
         };
         let field = canonical_field_from_storage(descriptor, &property.name)?;
         let at = location.clone().member(field);
@@ -728,11 +735,10 @@ fn validate_values(
         }
     }
     if results.is_empty() {
-        Ok(())
-    } else {
-        context.translate_check_results(&mut results);
-        Err(RuntimeError::Check(results))
+        return Ok(());
     }
+    context.translate_check_results(&mut results);
+    Err(RuntimeError::Check(results))
 }
 
 fn root_id(value: &Value) -> Option<u64> {

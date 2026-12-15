@@ -114,24 +114,28 @@ impl SqlIntentRedactions {
     ) -> SqlParameterLogPolicy {
         use SqlParameterLogPolicy as Policy;
         fn local(entity: &teaql_core::EntityDescriptor, field: &str) -> Policy {
-            let Some(property) = entity.property_by_name(field) else {
-                return Policy::Unknown;
+            let property = match entity.property_by_name(field) {
+                Some(property) => property,
+                _ => {
+                    return Policy::Unknown;
+                }
             };
             if is_credential_log_name(&property.name)
                 || is_credential_log_name(&property.column_name)
             {
-                Policy::Credential
-            } else if !entity.audit_mask_fields_declared {
-                Policy::Unknown
-            } else if entity
+                return Policy::Credential;
+            }
+            if !entity.audit_mask_fields_declared {
+                return Policy::Unknown;
+            }
+            if entity
                 .audit_mask_fields
                 .iter()
                 .any(|name| name == &property.name)
             {
-                Policy::Masked
-            } else {
-                Policy::Plain
+                return Policy::Masked;
             }
+            Policy::Plain
         }
         let mut policy = local(entity, field);
         let mut parent = entity.joined_parent.as_deref();
@@ -141,11 +145,10 @@ impl SqlIntentRedactions {
                 break;
             }
             if depth == 64 {
-                return if policy == Policy::Credential {
-                    policy
-                } else {
-                    Policy::Unknown
-                };
+                if policy == Policy::Credential {
+                    return policy;
+                }
+                return Policy::Unknown;
             }
             policy = match (policy, local(entity, field)) {
                 (Policy::Credential, _) | (_, Policy::Credential) => Policy::Credential,
@@ -273,10 +276,9 @@ impl SqlIntentRedactions {
             is_credential_log_name(sql) && (!source.generated_sql || invalid);
         let mut output = source.intent_redactions.clone();
         for (index, value) in params.iter().enumerate() {
-            let policy = if invalid {
-                SqlParameterLogPolicy::Unknown
-            } else {
-                source.parameter_policies[index]
+            let policy = match invalid {
+                true => SqlParameterLogPolicy::Unknown,
+                false => source.parameter_policies[index],
             };
             if !statement_credential
                 && policy == SqlParameterLogPolicy::Plain
@@ -325,9 +327,13 @@ impl SqlIntentRedactions {
                                 credential |=
                                     object.keys().any(|name| is_credential_log_name(name));
                                 json_pending.extend(object.values());
-                            } else if let Some(array) = item.as_array() {
+                                continue;
+                            }
+                            if let Some(array) = item.as_array() {
                                 json_pending.extend(array);
-                            } else if !item.is_null() {
+                                continue;
+                            }
+                            if !item.is_null() {
                                 let text = item
                                     .as_str()
                                     .map(str::to_owned)
@@ -335,6 +341,7 @@ impl SqlIntentRedactions {
                                 if !text.is_empty() {
                                     strings.push(text);
                                 }
+                                continue;
                             }
                         }
                         continue;
@@ -501,16 +508,21 @@ mod query_intent_tests {
     fn fallback_like_provenance_ignores_rewritten_operands_and_operators() {
         for rewrite_pattern in [false, true] {
             let mut expr = Expr::begin_with("name", "STALE-ORIGINAL");
-            let Expr::Binary { op, right, .. } = &mut expr else {
-                panic!()
+            let (op, right) = match &mut expr {
+                Expr::Binary { op, right, .. } => (op, right),
+                _ => panic!(),
             };
-            if rewrite_pattern {
-                let Expr::LikePattern { pattern, .. } = right.as_mut() else {
-                    panic!()
-                };
-                *pattern = "CURRENT-PATTERN%".into();
-            } else {
-                *op = teaql_core::BinaryOp::Eq;
+            match rewrite_pattern {
+                true => {
+                    let pattern = match right.as_mut() {
+                        Expr::LikePattern { pattern, .. } => pattern,
+                        _ => panic!(),
+                    };
+                    *pattern = "CURRENT-PATTERN%".into();
+                }
+                false => {
+                    *op = teaql_core::BinaryOp::Eq;
+                }
             }
             let source = NoIo.query_log_intent(&SelectQuery::new("Root").filter(expr));
             let mut secrets = Vec::new();
@@ -518,10 +530,9 @@ mod query_intent_tests {
             assert!(!secrets.contains(&"STALE-ORIGINAL".to_owned()));
             assert_eq!(
                 secrets,
-                [if rewrite_pattern {
-                    "CURRENT-PATTERN%"
-                } else {
-                    "STALE-ORIGINAL%"
+                [match rewrite_pattern {
+                    true => "CURRENT-PATTERN%",
+                    false => "STALE-ORIGINAL%",
                 }]
             );
         }

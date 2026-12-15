@@ -128,18 +128,18 @@ pub fn validate_schema_identifier_lengths(
     max_bytes: usize,
 ) -> Result<(), SqlCompileError> {
     let validate = |object: String, identifier: &str| {
-        let physical = if let Some(inner) = identifier
+        let physical = match identifier
             .strip_prefix('"')
             .and_then(|value| value.strip_suffix('"'))
         {
-            inner.replace("\"\"", "\"")
-        } else if let Some(inner) = identifier
-            .strip_prefix('`')
-            .and_then(|value| value.strip_suffix('`'))
-        {
-            inner.replace("``", "`")
-        } else {
-            identifier.to_owned()
+            Some(inner) => inner.replace("\"\"", "\""),
+            _ => match identifier
+                .strip_prefix('`')
+                .and_then(|value| value.strip_suffix('`'))
+            {
+                Some(inner) => inner.replace("``", "`"),
+                _ => identifier.to_owned(),
+            },
         };
         let actual_bytes = physical.len();
         if actual_bytes > max_bytes {
@@ -315,10 +315,9 @@ pub trait SqlDialect {
                     .join(", ");
                 format!(
                     "{} {} ON {} ({columns})",
-                    if spec.unique {
-                        "CREATE UNIQUE INDEX IF NOT EXISTS"
-                    } else {
-                        "CREATE INDEX IF NOT EXISTS"
+                    match spec.unique {
+                        true => "CREATE UNIQUE INDEX IF NOT EXISTS",
+                        false => "CREATE INDEX IF NOT EXISTS",
                     },
                     self.quote_ident(&spec.name),
                     self.quote_ident(&spec.table),
@@ -404,27 +403,27 @@ pub trait SqlDialect {
         let partitioned_slice = query.partition_by.as_deref().zip(query.slice);
         if let Some((partition_by, _)) = partitioned_slice {
             let partition_column = self.column_sql(entity, partition_by)?;
-            let window_order = if query.order_by.is_empty() {
-                String::new()
-            } else {
-                let order_by = query
-                    .order_by
-                    .iter()
-                    .map(|order| {
-                        if query.group_by.is_empty() && query.aggregates.is_empty() {
-                            return self.order_by_sql(entity, order, params);
-                        }
-                        let expression = order
-                            .expr
-                            .clone()
-                            .unwrap_or_else(|| Expr::column(&order.field));
-                        let mut bound = order.clone();
-                        bound.expr = Some(crate::having::bind_order(query, &expression)?);
-                        self.order_by_sql(entity, &bound, params)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?
-                    .join(", ");
-                format!(" ORDER BY {order_by}")
+            let window_order = match query.order_by.as_slice() {
+                [] => String::new(),
+                orders => {
+                    let order_by = orders
+                        .iter()
+                        .map(|order| {
+                            if query.group_by.is_empty() && query.aggregates.is_empty() {
+                                return self.order_by_sql(entity, order, params);
+                            }
+                            let expression = order
+                                .expr
+                                .clone()
+                                .unwrap_or_else(|| Expr::column(&order.field));
+                            let mut bound = order.clone();
+                            bound.expr = Some(crate::having::bind_order(query, &expression)?);
+                            self.order_by_sql(entity, &bound, params)
+                        })
+                        .collect::<Result<Vec<_>, _>>()?
+                        .join(", ");
+                    format!(" ORDER BY {order_by}")
+                }
             };
             let rank = self.quote_ident(teaql_core::PARTITION_RANK_PROPERTY);
             projection.push_str(&format!(
@@ -484,10 +483,9 @@ pub trait SqlDialect {
                         .map_err(|error| {
                             SqlCompileError::InvalidFunctionArguments(error.to_string())
                         })?;
-                        self.compile_expr(entity, expression, params)
-                    } else {
-                        self.column_sql(entity, field)
+                        return self.compile_expr(entity, expression, params);
                     }
+                    self.column_sql(entity, field)
                 })
                 .collect::<Result<Vec<_>, _>>()?
                 .join(", ");
@@ -970,20 +968,23 @@ pub trait SqlDialect {
                 self.placeholder(params.len())
             )];
 
-            if let Some(expected_version) = command.expected_version {
-                params.push_field(entity, &version_property.name, Value::I64(expected_version));
-                predicates.push(format!(
-                    "{} = {}",
-                    self.quote_ident(&version_property.column_name),
-                    self.placeholder(params.len())
-                ));
-            } else {
-                // An administrative versionless delete still cannot rewrite
-                // a row already marked as deleted.
-                predicates.push(format!(
-                    "{} >= 1",
-                    self.quote_ident(&version_property.column_name)
-                ));
+            match command.expected_version {
+                Some(expected_version) => {
+                    params.push_field(entity, &version_property.name, Value::I64(expected_version));
+                    predicates.push(format!(
+                        "{} = {}",
+                        self.quote_ident(&version_property.column_name),
+                        self.placeholder(params.len())
+                    ));
+                }
+                _ => {
+                    // An administrative versionless delete still cannot rewrite
+                    // a row already marked as deleted.
+                    predicates.push(format!(
+                        "{} >= 1",
+                        self.quote_ident(&version_property.column_name)
+                    ));
+                }
             }
 
             if let Some(guard) = guard {
@@ -1383,13 +1384,13 @@ pub trait SqlDialect {
                 let peers = [left.as_ref(), right.as_ref()];
                 let lhs = self.compile_expr(entity, left, params)?;
                 let lhs = self.comparison_operand_sql(entity, left, &peers, lhs)?;
-                let rhs =
-                    if let Some((pattern, original)) = crate::bindings::like_operand(*op, right) {
+                let rhs = match crate::bindings::like_operand(*op, right) {
+                    Some((pattern, original)) => {
                         params.push_like_pattern(pattern, original);
                         self.placeholder(params.len())
-                    } else {
-                        self.compile_expr(entity, right, params)?
-                    };
+                    }
+                    _ => self.compile_expr(entity, right, params)?,
+                };
                 let rhs = self.comparison_operand_sql(entity, right, &peers, rhs)?;
                 let op = match op {
                     BinaryOp::Eq => "=",
@@ -1462,18 +1463,24 @@ pub trait SqlDialect {
     ) -> Result<String, SqlCompileError> {
         match function {
             ExprFunction::Identity => {
-                let [argument] = args else {
-                    return Err(SqlCompileError::InvalidFunctionArguments(
-                        "IDENTITY expects exactly one argument".into(),
-                    ));
+                let argument = match args {
+                    [argument] => argument,
+                    _ => {
+                        return Err(SqlCompileError::InvalidFunctionArguments(
+                            "IDENTITY expects exactly one argument".into(),
+                        ));
+                    }
                 };
                 self.compile_expr(entity, argument, params)
             }
             ExprFunction::Soundex => {
-                let [arg] = args else {
-                    return Err(SqlCompileError::InvalidFunctionArguments(
-                        "SOUNDEX expects exactly one argument".to_owned(),
-                    ));
+                let arg = match args {
+                    [arg] => arg,
+                    _ => {
+                        return Err(SqlCompileError::InvalidFunctionArguments(
+                            "SOUNDEX expects exactly one argument".to_owned(),
+                        ));
+                    }
                 };
                 let arg = self.compile_expr(entity, arg, params)?;
                 Ok(format!("SOUNDEX({arg})"))
@@ -1482,10 +1489,13 @@ pub trait SqlDialect {
             ExprFunction::Count if args.is_empty() => Ok("COUNT(*)".to_owned()),
             ExprFunction::Count => self.compile_single_arg_function(entity, "COUNT", args, params),
             ExprFunction::CountDistinct => {
-                let [arg] = args else {
-                    return Err(SqlCompileError::InvalidFunctionArguments(
-                        "COUNT DISTINCT expects exactly one argument".into(),
-                    ));
+                let arg = match args {
+                    [arg] => arg,
+                    _ => {
+                        return Err(SqlCompileError::InvalidFunctionArguments(
+                            "COUNT DISTINCT expects exactly one argument".into(),
+                        ));
+                    }
                 };
                 let arg = self.compile_expr(entity, arg, params)?;
                 Ok(format!("COUNT(DISTINCT {arg})"))
@@ -1519,18 +1529,19 @@ pub trait SqlDialect {
         args: &[Expr],
         params: &mut crate::SqlBindings,
     ) -> Result<String, SqlCompileError> {
-        let [argument] = args else {
-            return Err(SqlCompileError::InvalidFunctionArguments(
-                "bitwise aggregate expects one operand".into(),
-            ));
+        let argument = match args {
+            [argument] => argument,
+            _ => {
+                return Err(SqlCompileError::InvalidFunctionArguments(
+                    "bitwise aggregate expects one operand".into(),
+                ));
+            }
         };
         let parameter = crate::integer_operand::expression(entity, argument)?;
-        let sql = self.compile_expr(entity, argument, params)?;
-        let sql = if parameter {
-            self.bitwise_parameter_sql(&sql)
-        } else {
-            sql
-        };
+        let mut sql = self.compile_expr(entity, argument, params)?;
+        if parameter {
+            sql = self.bitwise_parameter_sql(&sql);
+        }
         Ok(format!("{function}({sql})"))
     }
 
@@ -1546,10 +1557,13 @@ pub trait SqlDialect {
         args: &[Expr],
         params: &mut crate::SqlBindings,
     ) -> Result<String, SqlCompileError> {
-        let [arg] = args else {
-            return Err(SqlCompileError::InvalidFunctionArguments(format!(
-                "{function} expects exactly one argument"
-            )));
+        let arg = match args {
+            [arg] => arg,
+            _ => {
+                return Err(SqlCompileError::InvalidFunctionArguments(format!(
+                    "{function} expects exactly one argument"
+                )));
+            }
         };
         let arg = self.compile_expr(entity, arg, params)?;
         Ok(format!("{function}({arg})"))
@@ -1564,11 +1578,11 @@ pub trait SqlDialect {
         args: &[Expr],
         _params: &mut crate::SqlBindings,
     ) -> Result<String, SqlCompileError> {
-        let [_] = args else {
+        if !matches!(args, [_]) {
             return Err(SqlCompileError::InvalidFunctionArguments(
                 "GBK expects exactly one argument".to_owned(),
             ));
-        };
+        }
         Err(SqlCompileError::InvalidFunctionArguments(
             "GBK is unsupported by this SQL dialect".into(),
         ))
@@ -1606,10 +1620,13 @@ pub trait SqlDialect {
                 _ => false,
             }
         }
-        let [argument] = args else {
-            return Err(SqlCompileError::InvalidFunctionArguments(
-                "GBK expects exactly one argument".into(),
-            ));
+        let argument = match args {
+            [argument] => argument,
+            _ => {
+                return Err(SqlCompileError::InvalidFunctionArguments(
+                    "GBK expects exactly one argument".into(),
+                ));
+            }
         };
         if !text(entity, argument, 0) {
             return Err(SqlCompileError::InvalidFunctionArguments(
@@ -1694,10 +1711,13 @@ pub trait SqlDialect {
                         .map(|(index, _)| format!("__teaql_m{index}")),
                 )
                 .collect::<Vec<_>>();
-            let [column] = candidates.as_slice() else {
-                return Err(SqlCompileError::InvalidFunctionArguments(
-                    "membership key is not an unambiguous selected statistical result".into(),
-                ));
+            let column = match candidates.as_slice() {
+                [column] => column,
+                _ => {
+                    return Err(SqlCompileError::InvalidFunctionArguments(
+                        "membership key is not an unambiguous selected statistical result".into(),
+                    ));
+                }
             };
             let outer_scope = params.scope.take();
             let subquery = crate::statistical::compile_statistical_plan_sql(self, &plan, params);
@@ -1709,50 +1729,64 @@ pub trait SqlDialect {
                 "({lhs} {operator} (SELECT {key} FROM ({subquery}) AS {alias} WHERE {key} IS NOT NULL))"
             ));
         }
-        let key = if statistical {
-            let [key] = query.projection.as_slice() else {
-                return Err(SqlCompileError::InvalidFunctionArguments(
-                    "statistical membership requires exactly one selected result key".into(),
-                ));
-            };
-            let matches = usize::from(query.group_by.contains(key))
-                + query
-                    .aggregates
-                    .iter()
-                    .filter(|aggregate| &aggregate.alias == key)
-                    .count();
-            if matches != 1 {
-                return Err(SqlCompileError::InvalidFunctionArguments(
-                    "membership key is not an unambiguous selected statistical result".into(),
-                ));
+        let key = match statistical {
+            true => {
+                let key = match query.projection.as_slice() {
+                    [key] => key,
+                    _ => {
+                        return Err(SqlCompileError::InvalidFunctionArguments(
+                            "statistical membership requires exactly one selected result key"
+                                .into(),
+                        ));
+                    }
+                };
+                let matches = usize::from(query.group_by.contains(key))
+                    + query
+                        .aggregates
+                        .iter()
+                        .filter(|aggregate| &aggregate.alias == key)
+                        .count();
+                if matches != 1 {
+                    return Err(SqlCompileError::InvalidFunctionArguments(
+                        "membership key is not an unambiguous selected statistical result".into(),
+                    ));
+                }
+                Some(key)
             }
-            Some(key)
-        } else {
-            None
+            false => None,
         };
         let outer_scope = params.scope.take();
         let subquery = self.compile_select_sql(sub_entity, query, params);
         params.scope = outer_scope;
         let mut subquery = subquery?;
-        if let Some(key) = key {
-            // Project from completed cells: HAVING/order/page must run before
-            // NULL removal, and aggregate columns must not become IN operands.
-            let alias = self.quote_ident("__teaql_membership");
-            let key = format!("{alias}.{}", self.quote_result_alias(key));
-            subquery = format!("SELECT {key} FROM ({subquery}) AS {alias} WHERE {key} IS NOT NULL");
-        } else if !sub_entity.inheritance_children.is_empty() {
-            let [key] = query.projection.as_slice() else {
-                return Err(SqlCompileError::InvalidFunctionArguments(
-                    "entity membership requires one selected key".into(),
-                ));
-            };
-            // Readonly subtype metadata is never a second IN operand. Retain
-            // ordinary NULL semantics; statistical NULL handling stays above.
-            let alias = self.quote_ident("__teaql_membership");
-            subquery = format!(
-                "SELECT {alias}.{} FROM ({subquery}) AS {alias}",
-                self.quote_result_alias(key)
-            );
+        match key {
+            Some(key) => {
+                // Project from completed cells: HAVING/order/page must run before
+                // NULL removal, and aggregate columns must not become IN operands.
+                let alias = self.quote_ident("__teaql_membership");
+                let key = format!("{alias}.{}", self.quote_result_alias(key));
+                subquery =
+                    format!("SELECT {key} FROM ({subquery}) AS {alias} WHERE {key} IS NOT NULL");
+            }
+            _ => {
+                if !sub_entity.inheritance_children.is_empty() {
+                    let key = match query.projection.as_slice() {
+                        [key] => key,
+                        _ => {
+                            return Err(SqlCompileError::InvalidFunctionArguments(
+                                "entity membership requires one selected key".into(),
+                            ));
+                        }
+                    };
+                    // Readonly subtype metadata is never a second IN operand. Retain
+                    // ordinary NULL semantics; statistical NULL handling stays above.
+                    let alias = self.quote_ident("__teaql_membership");
+                    subquery = format!(
+                        "SELECT {alias}.{} FROM ({subquery}) AS {alias}",
+                        self.quote_result_alias(key)
+                    );
+                }
+            }
         }
         Ok(format!("({lhs} {operator} ({subquery}))"))
     }
@@ -1818,10 +1852,10 @@ pub trait SqlDialect {
         query: &SelectQuery,
         params: &mut crate::SqlBindings,
     ) -> Result<String, SqlCompileError> {
-        match query.aggregates.is_empty() && query.group_by.is_empty() {
-            true => self.select_projection(entity, query, params),
-            false => self.aggregate_projection(entity, query, params),
+        if query.aggregates.is_empty() && query.group_by.is_empty() {
+            return self.select_projection(entity, query, params);
         }
+        self.aggregate_projection(entity, query, params)
     }
 
     fn resolve_order_field(
@@ -1838,10 +1872,10 @@ pub trait SqlDialect {
 
     fn column_with_alias(&self, property: &PropertyDescriptor) -> String {
         let column = self.quote_ident(&property.column_name);
-        match property.column_name == property.name {
-            true => column,
-            false => format!("{column} AS {}", self.quote_result_alias(&property.name)),
+        if property.column_name == property.name {
+            return column;
         }
+        format!("{column} AS {}", self.quote_result_alias(&property.name))
     }
 
     fn resolve_aggregate_field(
@@ -1849,10 +1883,10 @@ pub trait SqlDialect {
         entity: &EntityDescriptor,
         aggregate: &Aggregate,
     ) -> Result<String, SqlCompileError> {
-        match aggregate.function == AggregateFunction::Count && aggregate.field == "*" {
-            true => Ok("*".to_owned()),
-            false => self.column_sql(entity, &aggregate.field),
+        if aggregate.function == AggregateFunction::Count && aggregate.field == "*" {
+            return Ok("*".to_owned());
         }
+        self.column_sql(entity, &aggregate.field)
     }
 }
 

@@ -39,11 +39,14 @@ pub(crate) fn enrich_dynamic(
                 .events
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            let Some(event) = events.iter_mut().rev().find(|event| {
+            let event = match events.iter_mut().rev().find(|event| {
                 event.entity == owner
                     && event.values.get("id").and_then(teaql_core::Value::try_u64) == Some(id)
-            }) else {
-                return false;
+            }) {
+                Some(event) => event,
+                _ => {
+                    return false;
+                }
             };
             for change in changes {
                 if let Some(value) = &change.new_value {
@@ -88,10 +91,9 @@ pub(crate) fn try_enqueue(context: &UserContext, event: RawAuditEvent) -> Option
         })
         .unwrap_or(false);
     if buffered {
-        None
-    } else {
-        Some(event.expect("unbuffered audit fact"))
+        return None;
     }
+    Some(event.expect("unbuffered audit fact"))
 }
 
 pub(crate) fn collect<'a, F: Future + 'a>(
@@ -135,10 +137,9 @@ pub(crate) fn deliver(
         }
     }
     if failures == 0 {
-        Ok(())
-    } else {
-        Err(RuntimeError::AuditAfterCommit { failures })
+        return Ok(());
     }
+    Err(RuntimeError::AuditAfterCommit { failures })
 }
 
 #[cfg(test)]

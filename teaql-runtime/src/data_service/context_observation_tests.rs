@@ -81,12 +81,11 @@ impl Future for Work {
         }
         assert!(!self.panic, "business work panic");
         if self.fail {
-            Poll::Ready(Err(DataServiceError::Runtime(crate::RuntimeError::Graph(
+            return Poll::Ready(Err(DataServiceError::Runtime(crate::RuntimeError::Graph(
                 "business work failed".into(),
-            ))))
-        } else {
-            Poll::Ready(Ok(u64::from(self.payload[0])))
+            ))));
         }
+        Poll::Ready(Ok(u64::from(self.payload[0])))
     }
 }
 
@@ -139,13 +138,16 @@ async fn exercise(enabled: bool, fail: bool, broken_adapter: bool) {
     assert_eq!(events.names.load(Ordering::Relaxed), usize::from(enabled));
     if enabled {
         assert_eq!(*events.operations.lock().unwrap(), ["mutation", "provider"]);
-        let expected = if fail { "failure" } else { "success" };
+        let expected = match fail {
+            true => "failure",
+            false => "success",
+        };
         assert_eq!(*events.finishes.lock().unwrap(), [expected, expected]);
         assert!(events.contexts.load(Ordering::Relaxed) >= 4);
-    } else {
-        assert!(events.operations.lock().unwrap().is_empty());
-        assert!(events.finishes.lock().unwrap().is_empty());
+        return;
     }
+    assert!(events.operations.lock().unwrap().is_empty());
+    assert!(events.finishes.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

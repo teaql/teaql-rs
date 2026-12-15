@@ -24,15 +24,17 @@ fn sql_statement_trace(
 ) -> Vec<TraceNode> {
     // The physical command owns the affected identity. An ancestor with the
     // same type is not the statement target, and known IDs must not be lost.
-    if let Some(last) = lineage
+    match lineage
         .iter_mut()
         .rev()
         .find(|frame| frame.kind == TraceKind::Entity)
-        && last.entity_type == entity
     {
-        last.entity_id = id;
-    } else {
-        lineage.push(TraceNode::typed(TraceKind::Entity, entity, id, ""));
+        Some(last) if last.entity_type == entity => {
+            last.entity_id = id;
+        }
+        _ => {
+            lineage.push(TraceNode::typed(TraceKind::Entity, entity, id, ""));
+        }
     }
     lineage
 }

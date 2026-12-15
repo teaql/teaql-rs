@@ -117,21 +117,19 @@ impl Aggregate<Moments, Option<f64>> for MomentsFunction {
         Ok(())
     }
     fn finalize(&self, _: &mut Context<'_>, state: Option<Moments>) -> Result<Option<f64>> {
-        let Some(state) = state else { return Ok(None) };
+        let state = match state {
+            Some(state) => state,
+            _ => return Ok(None),
+        };
         if state.count == 0 || (!self.population && state.count < 2) {
             return Ok(None);
         }
-        let denominator = if self.population {
-            state.count
-        } else {
-            state.count - 1
-        };
+        let denominator = state.count - u64::from(!self.population);
         let variance = state.m2 / denominator as f64;
-        Ok(Some(if self.square_root {
-            variance.sqrt()
-        } else {
-            variance
-        }))
+        if self.square_root {
+            return Ok(Some(variance.sqrt()));
+        }
+        Ok(Some(variance))
     }
 }
 

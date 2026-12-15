@@ -152,10 +152,9 @@ fn scalar_row<'a>(
             }
             fields.push((
                 name.as_str(),
-                if value.is_null() {
-                    Value::Null
-                } else {
-                    Value::Json(value.clone())
+                match value.is_null() {
+                    true => Value::Null,
+                    false => Value::Json(value.clone()),
                 },
             ));
             continue;
@@ -192,13 +191,14 @@ fn scalar_row<'a>(
         }
     }
     let (columns, values): (Vec<_>, Vec<_>) = fields.into_iter().unzip();
-    let layout = if let Some(layout) = shapes.layouts.get(&columns) {
-        layout.clone()
-    } else {
-        let owned: Vec<String> = columns.iter().map(|name| (*name).to_owned()).collect();
-        let layout = CompactRowLayout::new(owned.into());
-        shapes.layouts.insert(columns, layout.clone());
-        layout
+    let layout = match shapes.layouts.get(&columns) {
+        Some(layout) => layout.clone(),
+        _ => {
+            let owned: Vec<String> = columns.iter().map(|name| (*name).to_owned()).collect();
+            let layout = CompactRowLayout::new(owned.into());
+            shapes.layouts.insert(columns, layout.clone());
+            layout
+        }
     };
     Ok(CompactRow::with_layout(layout, values))
 }
@@ -256,12 +256,11 @@ fn scalar(
                 .map_err(|_| invalid())?,
         ),
         DataType::Timestamp => {
-            let millis = if let Some(millis) = value.as_i64() {
-                millis
-            } else {
-                chrono::DateTime::parse_from_rfc3339(value.as_str().ok_or_else(invalid)?)
+            let millis = match value.as_i64() {
+                Some(millis) => millis,
+                _ => chrono::DateTime::parse_from_rfc3339(value.as_str().ok_or_else(invalid)?)
                     .map_err(|_| invalid())?
-                    .timestamp_millis()
+                    .timestamp_millis(),
             };
             Value::Timestamp(teaql_core::time::Timestamp(millis))
         }

@@ -98,11 +98,14 @@ impl OpenTelemetryRuntimeTelemetry {
         ));
         self.diagnostic_emitter = Some(Arc::new(move |event| {
             use opentelemetry::trace::{SpanId, TraceFlags, TraceId};
-            let (Ok(trace_id), Ok(span_id)) = (
+            let (trace_id, span_id) = match (
                 TraceId::from_hex(&event.correlation.trace_id),
                 SpanId::from_hex(&event.correlation.span_id),
-            ) else {
-                return;
+            ) {
+                (Ok(trace_id), Ok(span_id)) => (trace_id, span_id),
+                _ => {
+                    return;
+                }
             };
             if trace_id == TraceId::INVALID || span_id == SpanId::INVALID {
                 return;
@@ -131,11 +134,11 @@ impl RuntimeTelemetry for OpenTelemetryRuntimeTelemetry {
     fn inject_context(&self, carrier: &mut BTreeMap<String, String>) {
         if let Some(propagator) = &self.propagator {
             propagator.inject_context(&Context::current(), &mut MapCarrier(carrier));
-        } else {
-            global::get_text_map_propagator(|propagator| {
-                propagator.inject_context(&Context::current(), &mut MapCarrier(carrier));
-            });
+            return;
         }
+        global::get_text_map_propagator(|propagator| {
+            propagator.inject_context(&Context::current(), &mut MapCarrier(carrier));
+        });
     }
     fn records_sql_diagnostics(&self) -> bool {
         self.diagnostic_emitter.is_some()
@@ -166,12 +169,11 @@ impl RuntimeTelemetry for OpenTelemetryRuntimeTelemetry {
         &self,
         carrier: &BTreeMap<String, String>,
     ) -> Box<dyn RuntimeTelemetryPropagationContext> {
-        let context = if let Some(propagator) = &self.propagator {
-            propagator.extract(&CaseInsensitiveCarrier(carrier))
-        } else {
-            global::get_text_map_propagator(|propagator| {
+        let context = match &self.propagator {
+            Some(propagator) => propagator.extract(&CaseInsensitiveCarrier(carrier)),
+            _ => global::get_text_map_propagator(|propagator| {
                 propagator.extract(&CaseInsensitiveCarrier(carrier))
-            })
+            }),
         };
         Box::new(OpenTelemetryPropagationContext { context })
     }
@@ -236,8 +238,11 @@ impl OpenTelemetryScope {
         error_category: Option<&str>,
         action: impl FnOnce(opentelemetry::trace::SpanRef<'_>),
     ) {
-        let Ok(mut ended) = self.ended.lock() else {
-            return;
+        let mut ended = match self.ended.lock() {
+            Ok(ended) => ended,
+            _ => {
+                return;
+            }
         };
         if *ended {
             return;

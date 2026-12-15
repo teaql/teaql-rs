@@ -182,10 +182,9 @@ fn utf8_size_oversized_whole_records_archive_order_and_zero_retention() {
     }
     let path = log.path.as_ref().unwrap();
     for (suffix, expected) in [(0, 4), (1, 3), (2, 2)] {
-        let file = if suffix == 0 {
-            path.clone()
-        } else {
-            archive_path(path, suffix)
+        let file = match suffix {
+            0 => path.clone(),
+            _ => archive_path(path, suffix),
         };
         let content = records(&file);
         assert_eq!(content.len(), 1);
@@ -215,10 +214,13 @@ fn utc_day_rotation_and_restart() {
             .unwrap()
             .set_modified(SystemTime::now() - Duration::from_secs(86400))
             .unwrap();
-        if restart {
-            let _ = logger(&directory.0, &[]);
-        } else {
-            assert!(log.write("INFO", "next.day", "Next day", json!({})));
+        match restart {
+            true => {
+                let _ = logger(&directory.0, &[]);
+            }
+            false => {
+                assert!(log.write("INFO", "next.day", "Next day", json!({})));
+            }
         }
         assert_eq!(fs::read(archive_path(path, 1)).unwrap(), before);
         assert_eq!(records(path).len(), 1);
@@ -325,10 +327,13 @@ fn native_scope_severity_idempotence_and_value_free_failures() {
     let context = UserContext::new_with_logger(log.clone());
     for error in [None, Some("ValidationError"), Some("IOError")] {
         let scope = context.start_runtime_operation(RuntimeOperation::new("query", "probe"));
-        if let Some(error) = error {
-            scope.failure(error);
-        } else {
-            scope.success(BTreeMap::new());
+        match error {
+            Some(error) => {
+                scope.failure(error);
+            }
+            _ => {
+                scope.success(BTreeMap::new());
+            }
         }
         scope.success(BTreeMap::new());
     }
@@ -383,8 +388,11 @@ fn concurrent_threads_rotate_and_reopen() {
 
 #[test]
 fn process_helper() {
-    let Ok(directory) = std::env::var("TEAQL_LOGGING_TEST_DIRECTORY") else {
-        return;
+    let directory = match std::env::var("TEAQL_LOGGING_TEST_DIRECTORY") {
+        Ok(directory) => directory,
+        _ => {
+            return;
+        }
     };
     let worker = std::env::var("TEAQL_LOGGING_TEST_WORKER").unwrap();
     let log = logger(
@@ -549,10 +557,9 @@ async fn native_rule_categories_are_local_and_sdk_errors_remain_unchanged() {
         let directory = TestDirectory::new();
         let log = Arc::new(logger(&directory.0, &[]));
         let sdk_errors = Arc::new(Mutex::new(Vec::new()));
-        let adapter: Arc<dyn crate::RuntimeTelemetry> = if sdk {
-            Arc::new(Adapter(sdk_errors.clone()))
-        } else {
-            Arc::new(crate::NoopRuntimeTelemetry)
+        let adapter: Arc<dyn crate::RuntimeTelemetry> = match sdk {
+            true => Arc::new(Adapter(sdk_errors.clone())),
+            false => Arc::new(crate::NoopRuntimeTelemetry),
         };
         let context =
             UserContext::new_with_logger(log.clone()).with_runtime_telemetry(adapter.clone());
@@ -598,10 +605,13 @@ async fn native_rule_categories_are_local_and_sdk_errors_remain_unchanged() {
             })
             .await
             .unwrap_err();
-        if let crate::DataServiceError::Executor(returned) = returned {
-            assert!(Arc::ptr_eq(&returned, &original));
-        } else {
-            panic!("Changed executor error");
+        match returned {
+            crate::DataServiceError::Executor(returned) => {
+                assert!(Arc::ptr_eq(&returned, &original));
+            }
+            _ => {
+                panic!("Changed executor error");
+            }
         }
         let rows = records(log.path.as_ref().unwrap());
         assert_eq!(
@@ -613,9 +623,9 @@ async fn native_rule_categories_are_local_and_sdk_errors_remain_unchanged() {
         for row in rows.iter().skip(1) {
             if sdk {
                 assert_eq!(row["trace_id"], "0123456789abcdef0123456789abcdef");
-            } else {
-                assert!(row.get("trace_id").is_none());
+                continue;
             }
+            assert!(row.get("trace_id").is_none());
         }
         let text = fs::read_to_string(log.path.as_ref().unwrap()).unwrap();
         for canary in [
@@ -637,9 +647,9 @@ async fn native_rule_categories_are_local_and_sdk_errors_remain_unchanged() {
                     "query_error"
                 ]
             );
-        } else {
-            assert!(errors.is_empty());
+            continue;
         }
+        assert!(errors.is_empty());
     }
 }
 

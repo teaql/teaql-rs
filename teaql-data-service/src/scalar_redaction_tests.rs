@@ -47,7 +47,10 @@ fn scalar_fast_path_matches_previous_privacy_rules_and_order() {
                     for value in fixtures() {
                         let source = SqlLogContext {
                             generated_sql,
-                            parameter_policies: if invalid { vec![] } else { vec![policy] },
+                            parameter_policies: match invalid {
+                                true => vec![],
+                                false => vec![policy],
+                            },
                             intent_redactions: SqlIntentRedactions(vec![(
                                 "inherited".into(),
                                 true,
@@ -114,10 +117,9 @@ fn previous_from_bindings(
     let statement_credential = is_credential_log_name(sql) && (!source.generated_sql || invalid);
     let mut output = source.intent_redactions.clone();
     for (index, value) in params.iter().enumerate() {
-        let policy = if invalid {
-            SqlParameterLogPolicy::Unknown
-        } else {
-            source.parameter_policies[index]
+        let policy = match invalid {
+            true => SqlParameterLogPolicy::Unknown,
+            false => source.parameter_policies[index],
         };
         if !statement_credential
             && policy == SqlParameterLogPolicy::Plain
@@ -164,9 +166,13 @@ fn previous_from_bindings(
                         if let Some(object) = item.as_object() {
                             credential |= object.keys().any(|name| is_credential_log_name(name));
                             json_pending.extend(object.values());
-                        } else if let Some(array) = item.as_array() {
+                            continue;
+                        }
+                        if let Some(array) = item.as_array() {
                             json_pending.extend(array);
-                        } else if !item.is_null() {
+                            continue;
+                        }
+                        if !item.is_null() {
                             let text = item
                                 .as_str()
                                 .map(str::to_owned)
@@ -174,6 +180,7 @@ fn previous_from_bindings(
                             if !text.is_empty() {
                                 strings.push(text);
                             }
+                            continue;
                         }
                     }
                     continue;

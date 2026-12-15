@@ -212,8 +212,8 @@ impl HttpCall {
     /// The HTTP call is one immutable child of its initiating request. Its
     /// separate intent remains available through `intent()`.
     pub fn business_trace_chain(&self) -> Vec<TraceNode> {
-        let mut chain = if self.parent_trace_chain.is_empty() {
-            vec![TraceNode::typed(
+        let mut chain = match self.parent_trace_chain.is_empty() {
+            true => vec![TraceNode::typed(
                 match self.intent_kind {
                     HttpIntentKind::Purpose => TraceKind::Purpose,
                     HttpIntentKind::Audit => TraceKind::AuditReason,
@@ -221,9 +221,8 @@ impl HttpCall {
                 &self.profile,
                 None,
                 &self.intent,
-            )]
-        } else {
-            self.parent_trace_chain.clone()
+            )],
+            false => self.parent_trace_chain.clone(),
         };
         chain.push(TraceNode::typed(
             TraceKind::Comment,
@@ -248,7 +247,7 @@ impl HttpCall {
                         _ => "COMMENT",
                     },
                     "comment": node.comment.chars().map(|character| {
-                        if character.is_control() { ' ' } else { character }
+                        match character.is_control() { true => ' ', false => character, }
                     }).collect::<String>(),
                 })
             })
@@ -315,10 +314,9 @@ impl HttpCall {
 fn valid_parent_trace_chain(parent: &[TraceNode]) -> bool {
     parent.len() <= 63
         && parent.iter().enumerate().all(|(index, node)| {
-            (if index == 0 {
-                matches!(node.kind, TraceKind::Purpose | TraceKind::AuditReason)
-            } else {
-                node.kind == TraceKind::Comment
+            (match index {
+                0 => matches!(node.kind, TraceKind::Purpose | TraceKind::AuditReason),
+                _ => node.kind == TraceKind::Comment,
             }) && node.entity_id.is_none()
                 && !node.comment.trim().is_empty()
         })

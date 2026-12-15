@@ -257,10 +257,9 @@ fn layered_expression_parameters_preserve_nulls_and_do_not_follow_child_fanout()
             let value = rollup_object(&rows[0], "kind").get("computed").unwrap();
             assert_eq!(
                 value,
-                &if matches!(function, F::Count | F::CountDistinct) {
-                    Value::I64(0)
-                } else {
-                    Value::Null
+                &match matches!(function, F::Count | F::CountDistinct) {
+                    true => Value::I64(0),
+                    false => Value::Null,
                 }
             );
         }
@@ -542,8 +541,9 @@ fn layered_rollup_distinct_counts_use_final_population_not_intermediate_totals()
         let row = &result[0];
         assert_eq!(row.get("schools").and_then(Value::try_i64), Some(7));
         assert_eq!(row.get("capacities").and_then(Value::try_i64), Some(2));
-        let Some(Value::Object(parent)) = row.get("kind") else {
-            panic!("missing parent measures")
+        let parent = match row.get("kind") {
+            Some(Value::Object(parent)) => parent,
+            _ => panic!("missing parent measures"),
         };
         assert_eq!(parent.get("labels").and_then(Value::try_i64), Some(1));
     }
@@ -570,8 +570,9 @@ fn layered_rollup_distinct_count_empty_null_and_ordinary_having() {
             result[0].get("capacities").and_then(Value::try_i64),
             Some(0)
         );
-        let Some(Value::Object(parent)) = result[0].get("kind") else {
-            panic!("missing parent measures")
+        let parent = match result[0].get("kind") {
+            Some(Value::Object(parent)) => parent,
+            _ => panic!("missing parent measures"),
         };
         assert_eq!(
             parent.get("labels").and_then(Value::try_i64),
@@ -615,8 +616,9 @@ fn layered_rollup_function_dimension_merges_distinct_source_values() {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].get("schools").and_then(Value::try_i64), Some(5));
         assert_eq!(rows[0].get("total").and_then(Value::try_i64), Some(3300));
-        let Some(Value::Object(kind)) = rows[0].get("kind") else {
-            panic!("missing parent")
+        let kind = match rows[0].get("kind") {
+            Some(Value::Object(kind)) => kind,
+            _ => panic!("missing parent"),
         };
         assert_eq!(kind.get("phonetic"), Some(&Value::from("R163")));
         assert_eq!(kind.get("kinds").and_then(Value::try_i64), Some(2));
@@ -651,13 +653,15 @@ fn layered_rollup_multihop_function_dimension_keeps_owner_grains() {
     let rows = fetch(&context, source(parent)).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get("schools").and_then(Value::try_i64), Some(5));
-    let Some(Value::Object(kind)) = rows[0].get("kind") else {
-        panic!("missing parent")
+    let kind = match rows[0].get("kind") {
+        Some(Value::Object(kind)) => kind,
+        _ => panic!("missing parent"),
     };
     assert_eq!(kind.get("kinds").and_then(Value::try_i64), Some(2));
     assert_eq!(kind.get("ordinalTotal").and_then(Value::try_i64), Some(3));
-    let Some(Value::Object(platform)) = kind.get("platform") else {
-        panic!("missing grandparent")
+    let platform = match kind.get("platform") {
+        Some(Value::Object(platform)) => platform,
+        _ => panic!("missing grandparent"),
     };
     assert_eq!(platform.get("phonetic"), Some(&Value::from("R163")));
     assert_eq!(platform.get("platforms").and_then(Value::try_i64), Some(2));
@@ -726,8 +730,9 @@ fn identity_grouping_preserves_legacy_values_aliases_having_and_cell_page() {
         let rows = fetch(&context, source(parent.clone())).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].get("schools"), Some(&Value::I64(1)));
-        let Some(Value::Object(kind)) = rows[0].get("kind") else {
-            panic!("missing parent")
+        let kind = match rows[0].get("kind") {
+            Some(Value::Object(kind)) => kind,
+            _ => panic!("missing parent"),
         };
         assert_eq!(kind.get("rank"), Some(&Value::I64(2)));
         assert_eq!(kind.get("kinds"), Some(&Value::I64(1)));
@@ -735,13 +740,15 @@ fn identity_grouping_preserves_legacy_values_aliases_having_and_cell_page() {
         let rows = fetch(&context, source(multi.clone())).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].get("schools"), Some(&Value::I64(5)));
-        let Some(Value::Object(kind)) = rows[0].get("kind") else {
-            panic!("missing parent")
+        let kind = match rows[0].get("kind") {
+            Some(Value::Object(kind)) => kind,
+            _ => panic!("missing parent"),
         };
         assert_eq!(kind.get("kinds"), Some(&Value::I64(2)));
         assert_eq!(kind.get("ordinalTotal"), Some(&Value::I64(3)));
-        let Some(Value::Object(platform)) = kind.get("platform") else {
-            panic!("missing grandparent")
+        let platform = match kind.get("platform") {
+            Some(Value::Object(platform)) => platform,
+            _ => panic!("missing grandparent"),
         };
         assert_eq!(platform.get("caption"), Some(&Value::from("Campus")));
         assert_eq!(platform.get("platforms"), Some(&Value::I64(1)));
@@ -942,8 +949,11 @@ fn expression_measure_order_uses_selected_ast_at_source_and_parent_grain() {
             let rows = fetch(&context, query.clone()).unwrap();
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].get("schools"), Some(&Value::I64(1)));
-            let Some(Value::Object(kind)) = rows[0].get("kind") else {
-                panic!("missing parent");
+            let kind = match rows[0].get("kind") {
+                Some(Value::Object(kind)) => kind,
+                _ => {
+                    panic!("missing parent");
+                }
             };
             assert_eq!(kind.get("rankTotal"), Some(&Value::I64(2)));
             assert_eq!(query, original);
@@ -1169,10 +1179,10 @@ fn rollup_object<'a>(
     row: &'a CompactRow,
     key: &str,
 ) -> &'a std::collections::BTreeMap<String, Value> {
-    let Some(Value::Object(object)) = row.get(key) else {
-        panic!("missing {key}");
-    };
-    object
+    match row.get(key) {
+        Some(Value::Object(object)) => object,
+        _ => panic!("missing {key}"),
+    }
 }
 
 #[test]
@@ -1294,8 +1304,11 @@ fn every_rollup_hop_requires_an_existing_parent_not_a_non_null_label() {
     let kind = rollup_object(row, "kind");
     assert_eq!(kind.get("types").and_then(Value::try_i64), Some(2));
     assert_eq!(kind.get("ordinalTotal").and_then(Value::try_i64), Some(3));
-    let Some(Value::Object(platform)) = kind.get("platform") else {
-        panic!("missing platform");
+    let platform = match kind.get("platform") {
+        Some(Value::Object(platform)) => platform,
+        _ => {
+            panic!("missing platform");
+        }
     };
     assert_eq!(platform.get("name"), Some(&Value::Null));
     assert_eq!(platform.get("platforms").and_then(Value::try_i64), Some(1));
@@ -1565,10 +1578,11 @@ fn combined_statistics_log_preserves_each_real_request_branch() {
         }
         let events = events.lock().unwrap();
         assert_eq!(events.len(), 1, "one real SQL diagnostic exported");
-        let Some(teaql_runtime::RuntimeAttributeValue::String(exported)) =
-            events[0].attributes.get("teaql.request_tree")
-        else {
-            panic!("real Context telemetry export lost request tree");
+        let exported = match events[0].attributes.get("teaql.request_tree") {
+            Some(teaql_runtime::RuntimeAttributeValue::String(exported)) => exported,
+            _ => {
+                panic!("real Context telemetry export lost request tree");
+            }
         };
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(exported).unwrap(),
@@ -1623,7 +1637,10 @@ fn independent_grouped_membership_preserves_having_and_one_selected_column() {
         assert_eq!(rows.len(), 1);
         assert_eq!(
             rows[0].get("schools").and_then(Value::try_i64),
-            Some(if threshold == 2 { 4 } else { 5 })
+            Some(match threshold == 2 {
+                true => 4,
+                false => 5,
+            })
         );
     }
 }
@@ -1658,35 +1675,38 @@ fn ordinary_wrapper_keeps_nested_statistics_scope_and_denial_before_sql() {
             context.clear_sql_logs();
             scopes.lock().unwrap().clear();
             let result = fetch(&context, query.clone());
-            if deny {
-                assert!(result.unwrap_err().contains("STATISTICS_PLATFORM_DENIED"));
-                assert!(
-                    context.sql_logs().is_empty(),
-                    "denied descendant never reaches SQL"
-                );
-            } else {
-                let rows = result.unwrap();
-                assert_eq!(rows.len(), 1);
-                assert_eq!(rows[0].get("schools").and_then(Value::try_i64), Some(5));
-                let logs = context.sql_logs();
-                assert_eq!(logs.len(), 1);
-                let nodes = logs[0].log_context.request_tree.as_deref().unwrap();
-                let wrapper_node = nodes
-                    .iter()
-                    .find(|node| node.detail == "Route through ordinary type identities")
-                    .unwrap();
-                let leaf = nodes
-                    .iter()
-                    .find(|node| node.detail == "Read eligible platform statistics")
-                    .unwrap();
-                let operation = &nodes[leaf.parent_id.unwrap()];
-                assert_eq!(operation.parent_id, Some(wrapper_node.id));
-                assert_eq!(wrapper_node.parent_id, Some(1));
-                println!(
-                    "ORDINARY_WRAPPER_STATISTICS_LOG={}",
-                    serde_json::json!({"rows":rows.len(),
+            match deny {
+                true => {
+                    assert!(result.unwrap_err().contains("STATISTICS_PLATFORM_DENIED"));
+                    assert!(
+                        context.sql_logs().is_empty(),
+                        "denied descendant never reaches SQL"
+                    );
+                }
+                false => {
+                    let rows = result.unwrap();
+                    assert_eq!(rows.len(), 1);
+                    assert_eq!(rows[0].get("schools").and_then(Value::try_i64), Some(5));
+                    let logs = context.sql_logs();
+                    assert_eq!(logs.len(), 1);
+                    let nodes = logs[0].log_context.request_tree.as_deref().unwrap();
+                    let wrapper_node = nodes
+                        .iter()
+                        .find(|node| node.detail == "Route through ordinary type identities")
+                        .unwrap();
+                    let leaf = nodes
+                        .iter()
+                        .find(|node| node.detail == "Read eligible platform statistics")
+                        .unwrap();
+                    let operation = &nodes[leaf.parent_id.unwrap()];
+                    assert_eq!(operation.parent_id, Some(wrapper_node.id));
+                    assert_eq!(wrapper_node.parent_id, Some(1));
+                    println!(
+                        "ORDINARY_WRAPPER_STATISTICS_LOG={}",
+                        serde_json::json!({"rows":rows.len(),
                     "physicalStatements":logs.len(), "requestTree":teaql_core::QueryRequestTraceNode::to_json_value(nodes)})
-                );
+                    );
+                }
             }
             let scopes = scopes.lock().unwrap();
             let wrapper_scope = scopes
@@ -1745,10 +1765,9 @@ fn independent_grouped_membership_retains_aliases_and_cell_paging() {
         .limit(1)
         .comment("Page completed independent cells before projecting the alias");
     for negative in [false, true] {
-        let membership = if negative {
-            Expr::not_in_subquery("kind_id", kind.clone(), independent.clone(), "kindKey")
-        } else {
-            Expr::in_subquery("kind_id", kind.clone(), independent.clone(), "kindKey")
+        let membership = match negative {
+            true => Expr::not_in_subquery("kind_id", kind.clone(), independent.clone(), "kindKey"),
+            false => Expr::in_subquery("kind_id", kind.clone(), independent.clone(), "kindKey"),
         };
         let rows = fetch(
             &context,
@@ -1758,7 +1777,10 @@ fn independent_grouped_membership_retains_aliases_and_cell_paging() {
         assert_eq!(rows.len(), 1);
         assert_eq!(
             rows[0].get("schools").and_then(Value::try_i64),
-            Some(if negative { 4 } else { 1 })
+            Some(match negative {
+                true => 4,
+                false => 1,
+            })
         );
     }
 }
@@ -1775,10 +1797,9 @@ fn independent_scalar_null_membership_is_removed_after_aggregation() {
         .sum("ordinal", "total")
         .comment("An empty scalar SUM is a null result, not a source field");
     for negative in [false, true] {
-        let membership = if negative {
-            Expr::not_in_subquery("kind_id", kind.clone(), independent.clone(), "total")
-        } else {
-            Expr::in_subquery("kind_id", kind.clone(), independent.clone(), "total")
+        let membership = match negative {
+            true => Expr::not_in_subquery("kind_id", kind.clone(), independent.clone(), "total"),
+            false => Expr::in_subquery("kind_id", kind.clone(), independent.clone(), "total"),
         };
         let rows = fetch(
             &context,
@@ -1787,9 +1808,9 @@ fn independent_scalar_null_membership_is_removed_after_aggregation() {
         .unwrap();
         if negative {
             assert_eq!(rows[0].get("schools").and_then(Value::try_i64), Some(5));
-        } else {
-            assert!(rows.is_empty());
+            continue;
         }
+        assert!(rows.is_empty());
     }
 }
 
@@ -1822,21 +1843,28 @@ fn multilayer_membership_selects_a_completed_nested_dimension() {
     let independent =
         source(SelectQuery::new("Kind").group_by("id")).having(Expr::gte("schools", 4));
     for negative in [false, true] {
-        let membership = if negative {
-            Expr::not_in_subquery("kind_id", school.clone(), independent.clone(), "kind.id")
-        } else {
-            Expr::in_subquery("kind_id", school.clone(), independent.clone(), "kind.id")
+        let membership = match negative {
+            true => {
+                Expr::not_in_subquery("kind_id", school.clone(), independent.clone(), "kind.id")
+            }
+            false => Expr::in_subquery("kind_id", school.clone(), independent.clone(), "kind.id"),
         };
         let query = source(SelectQuery::new("Kind").group_by("label")).and_filter(membership);
         let rows = fetch(&context, query).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(
             rows[0].get("schools").and_then(Value::try_i64),
-            Some(if negative { 1 } else { 4 })
+            Some(match negative {
+                true => 1,
+                false => 4,
+            })
         );
         assert_eq!(
             rows[0].get("total").and_then(Value::try_i64),
-            Some(if negative { 100 } else { 3200 })
+            Some(match negative {
+                true => 100,
+                false => 3200,
+            })
         );
     }
 }
@@ -2073,8 +2101,9 @@ fn decimal_parent_cell_page_uses_numeric_measure_order() {
         let rows = fetch(&context, query.clone()).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].get("schools").and_then(Value::try_i64), Some(1));
-        let Some(Value::Object(parent)) = rows[0].get("kind") else {
-            panic!("missing kind")
+        let parent = match rows[0].get("kind") {
+            Some(Value::Object(parent)) => parent,
+            _ => panic!("missing kind"),
         };
         assert_eq!(parent.get("id").and_then(Value::try_i64), Some(1002));
         assert_eq!(
@@ -2094,8 +2123,9 @@ fn decimal_final_nested_measure_page_uses_numeric_order() {
     let rows = fetch(&context, query).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get("schools").and_then(Value::try_i64), Some(1));
-    let Some(Value::Object(parent)) = rows[0].get("kind") else {
-        panic!("missing kind")
+    let parent = match rows[0].get("kind") {
+        Some(Value::Object(parent)) => parent,
+        _ => panic!("missing kind"),
     };
     assert_eq!(parent.get("id").and_then(Value::try_i64), Some(1002));
 }
@@ -2150,13 +2180,11 @@ fn unsupported_exact_decimal_functions_fail_before_provider_execution() {
             .group_by("label")
             .aggregate(Aggregate::new(function, "ordinal", "result"));
         let error = fetch(&context, source(parent)).unwrap_err();
-        let expected = if matches!(
-            function,
-            AggregateFunction::BitAnd | AggregateFunction::BitOr | AggregateFunction::BitXor
-        ) {
-            "bitwise aggregate requires an integer field"
-        } else {
-            "SQLite exact Decimal aggregate"
+        let expected = match function {
+            AggregateFunction::BitAnd | AggregateFunction::BitOr | AggregateFunction::BitXor => {
+                "bitwise aggregate requires an integer field"
+            }
+            _ => "SQLite exact Decimal aggregate",
         };
         assert!(error.contains(expected), "{error}");
         assert!(
@@ -2199,8 +2227,9 @@ fn layered_rollup_extended_functions_preserve_source_and_parent_owner_grain() {
     let rows = fetch(&context, extended(source(parent), "capacity")).unwrap();
     assert_eq!(rows.len(), 1);
     let root = &rows[0];
-    let Some(Value::Object(kind)) = root.get("kind") else {
-        panic!("missing kind")
+    let kind = match root.get("kind") {
+        Some(Value::Object(kind)) => kind,
+        _ => panic!("missing kind"),
     };
     for (name, expected) in [
         ("variance", 98000.0),
@@ -2243,8 +2272,9 @@ fn layered_rollup_extended_empty_population_keeps_null_not_identity_values() {
     )
     .unwrap();
     assert_eq!(rows.len(), 1);
-    let Some(Value::Object(kind)) = rows[0].get("kind") else {
-        panic!("missing kind")
+    let kind = match rows[0].get("kind") {
+        Some(Value::Object(kind)) => kind,
+        _ => panic!("missing kind"),
     };
     assert_eq!(rows[0].get("schools"), Some(&Value::I64(0)));
     assert_eq!(kind.get("kinds"), Some(&Value::I64(0)));
@@ -2285,8 +2315,9 @@ fn layered_rollup_all_null_source_and_singleton_parent_have_distinct_variance_se
     )
     .unwrap();
     assert_eq!(rows.len(), 1);
-    let Some(Value::Object(kind)) = rows[0].get("kind") else {
-        panic!("missing kind")
+    let kind = match rows[0].get("kind") {
+        Some(Value::Object(kind)) => kind,
+        _ => panic!("missing kind"),
     };
     for name in [
         "variance",
@@ -2321,8 +2352,11 @@ fn layered_rollup_context_applies_each_population_policy_and_restores_logical_pa
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get("schools"), Some(&Value::I64(4)));
     assert_eq!(rows[0].get("total"), Some(&Value::I64(3200)));
-    let Some(Value::Object(kind)) = rows[0].get("kind") else {
-        panic!("missing typed dimension object");
+    let kind = match rows[0].get("kind") {
+        Some(Value::Object(kind)) => kind,
+        _ => {
+            panic!("missing typed dimension object");
+        }
     };
     assert_eq!(kind.get("label"), Some(&Value::from("shared")));
     assert!(!rows[0].contains_key("kind_id"));
@@ -2349,8 +2383,11 @@ fn layered_rollup_context_orders_and_pages_final_cells_not_source_rows() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get("schools"), Some(&Value::I64(1)));
     assert_eq!(rows[0].get("total"), Some(&Value::I64(100)));
-    let Some(Value::Object(kind)) = rows[0].get("kind") else {
-        panic!("missing dimension");
+    let kind = match rows[0].get("kind") {
+        Some(Value::Object(kind)) => kind,
+        _ => {
+            panic!("missing dimension");
+        }
     };
     assert_eq!(kind.get("ordinal"), Some(&Value::I64(2)));
 }
@@ -2433,8 +2470,11 @@ fn layered_rollup_named_source_dimension_supports_having_and_preserves_owner_gra
     assert_eq!(rows[0].get("capacity"), Some(&Value::I64(800)));
     assert_eq!(rows[0].get("schools"), Some(&Value::I64(4)));
     assert_eq!(rows[0].get("total"), Some(&Value::I64(3200)));
-    let Some(Value::Object(kind)) = rows[0].get("kind") else {
-        panic!("missing kind");
+    let kind = match rows[0].get("kind") {
+        Some(Value::Object(kind)) => kind,
+        _ => {
+            panic!("missing kind");
+        }
     };
     assert_eq!(kind.get("kinds"), Some(&Value::I64(1)));
 }
@@ -2450,8 +2490,11 @@ fn layered_rollup_named_parent_dimension_supports_cell_paging() {
     let rows = fetch(&context, source(parent)).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get("schools"), Some(&Value::I64(1)));
-    let Some(Value::Object(kind)) = rows[0].get("kind") else {
-        panic!("missing kind");
+    let kind = match rows[0].get("kind") {
+        Some(Value::Object(kind)) => kind,
+        _ => {
+            panic!("missing kind");
+        }
     };
     assert_eq!(kind.get("rank"), Some(&Value::I64(2)));
 }
@@ -2534,12 +2577,18 @@ fn layered_rollup_context_multihop_preserves_parent_measure_grain() {
     let rows = fetch(&context, source(parent)).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get("schools"), Some(&Value::I64(5)));
-    let Some(Value::Object(kind)) = rows[0].get("kind") else {
-        panic!("missing kind result");
+    let kind = match rows[0].get("kind") {
+        Some(Value::Object(kind)) => kind,
+        _ => {
+            panic!("missing kind result");
+        }
     };
     assert_eq!(kind.get("ordinalTotal"), Some(&Value::I64(3)));
-    let Some(Value::Object(platform)) = kind.get("platform") else {
-        panic!("missing platform dimension");
+    let platform = match kind.get("platform") {
+        Some(Value::Object(platform)) => platform,
+        _ => {
+            panic!("missing platform dimension");
+        }
     };
     assert_eq!(platform.get("name"), Some(&Value::from("Campus")));
 }
@@ -2695,16 +2744,21 @@ fn context_entity_stream_prepares_statistical_membership_for_success_cancel_and_
             }
             count
         });
-        assert_eq!(count, if complete { 5 } else { 1 });
+        assert_eq!(
+            count,
+            match complete {
+                true => 5,
+                false => 1,
+            }
+        );
         drop(stream);
         let logs = context.sql_logs();
         assert_eq!(logs.len(), 1, "one physical stream diagnostic");
         assert_eq!(
             logs[0].log_context.execution_outcome,
-            Some(if complete {
-                SqlExecutionOutcome::Success
-            } else {
-                SqlExecutionOutcome::Cancelled
+            Some(match complete {
+                true => SqlExecutionOutcome::Success,
+                false => SqlExecutionOutcome::Cancelled,
             })
         );
         let nodes = logs[0]
@@ -2843,8 +2897,11 @@ fn layered_rollup_parent_page_is_computed_after_source_filters() {
     )
     .unwrap();
     assert_eq!(rows[0].get("schools"), Some(&Value::I64(4)));
-    let Some(Value::Object(kind)) = rows[0].get("kind") else {
-        panic!("missing dimension");
+    let kind = match rows[0].get("kind") {
+        Some(Value::Object(kind)) => kind,
+        _ => {
+            panic!("missing dimension");
+        }
     };
     assert_eq!(kind.get("ordinal"), Some(&Value::I64(1)));
 }

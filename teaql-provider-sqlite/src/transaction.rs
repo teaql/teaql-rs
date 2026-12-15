@@ -25,10 +25,9 @@ impl SqliteMutationExecutor {
             MutationExecutorError::Bind("snapshot requires an idle standalone provider".into())
         })?;
         self.lock()?.execute(
-            if read_only {
-                "BEGIN DEFERRED"
-            } else {
-                "BEGIN IMMEDIATE"
+            match read_only {
+                true => "BEGIN DEFERRED",
+                false => "BEGIN IMMEDIATE",
             },
             [],
         )?;

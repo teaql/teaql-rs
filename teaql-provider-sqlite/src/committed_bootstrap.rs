@@ -53,8 +53,11 @@ fn existing(
     limits: SnapshotLimits,
 ) -> Result<Option<PreparedSnapshot>, CommittedEventError> {
     let row: Option<(String,i64,String,String,String,i64)> = db.query_row("SELECT snapshot_id,source_sequence,model_hash,payload_sha256,payload_json,acknowledged FROM teaql_event_snapshot_publication WHERE source_runtime_id=?1 AND target_id=?2",params![source.source_runtime_id,target],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?;
-    let Some((stored, n, model, hash, payload, flag)) = row else {
-        return Ok(None);
+    let (stored, n, model, hash, payload, flag) = match row {
+        Some((stored, n, model, hash, payload, flag)) => (stored, n, model, hash, payload, flag),
+        _ => {
+            return Ok(None);
+        }
     };
     if stored != id {
         return Err(CommittedEventError::DuplicateConflict);

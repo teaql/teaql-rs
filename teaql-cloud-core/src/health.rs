@@ -27,14 +27,15 @@ impl HealthStatus {
             return HealthStatus::Unknown;
         }
         if statuses.contains(&HealthStatus::Down) {
-            HealthStatus::Down
-        } else if statuses.contains(&HealthStatus::OutOfService) {
-            HealthStatus::OutOfService
-        } else if statuses.iter().all(|s| *s == HealthStatus::Up) {
-            HealthStatus::Up
-        } else {
-            HealthStatus::Unknown
+            return HealthStatus::Down;
         }
+        if statuses.contains(&HealthStatus::OutOfService) {
+            return HealthStatus::OutOfService;
+        }
+        if statuses.iter().all(|s| *s == HealthStatus::Up) {
+            return HealthStatus::Up;
+        }
+        HealthStatus::Unknown
     }
 }
 

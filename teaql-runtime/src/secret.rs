@@ -556,10 +556,9 @@ mod tests {
             }
             let value = lookup.lock().unwrap().clone();
             if value.is_empty() {
-                Err(SecretFailure::Unavailable)
-            } else {
-                Ok(value)
+                return Err(SecretFailure::Unavailable);
             }
+            Ok(value)
         });
         provider
             .bind_environment(reference.clone(), "CONFIGURED_KEY", None, None)

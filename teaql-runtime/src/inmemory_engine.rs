@@ -416,10 +416,10 @@ fn like_match_recursive(text: &[char], ti: usize, pattern: &[char], pi: usize) -
 
 /// Compare a signed `i64` against an unsigned `u64`, handling the negative case.
 fn compare_i64_u64(a: i64, b: u64) -> Ordering {
-    match a < 0 {
-        true => Ordering::Less,
-        false => (a as u64).cmp(&b),
+    if a < 0 {
+        return Ordering::Less;
     }
+    (a as u64).cmp(&b)
 }
 
 /// Compare two [`Value`]s for ordering. Nulls sort first.
@@ -487,10 +487,9 @@ fn compute_aggregate(agg: &Aggregate, rows: &[CompactRow]) -> Result<Value, InMe
                     count += 1;
                 }
             }
-            if count > 0 {
-                Value::F64(sum / count as f64)
-            } else {
-                Value::Null
+            match count > 0 {
+                true => Value::F64(sum / count as f64),
+                false => Value::Null,
             }
         }
         AggregateFunction::Max => {

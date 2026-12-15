@@ -116,7 +116,16 @@ fn fixture(partial: bool) -> (UserContext, Arc<AtomicUsize>, [View; 2]) {
     )
 }
 fn assert_view(view: &View, partial: bool, count: bool) {
-    assert_eq!((view.id, view.version), (if count { 7 } else { 8 }, 9));
+    assert_eq!(
+        (view.id, view.version),
+        (
+            match count {
+                true => 7,
+                false => 8,
+            },
+            9
+        )
+    );
     assert_eq!(view.is_field_loaded("name"), !partial);
     assert!(view.is_field_loaded("note"));
     assert!(view.note.is_none());
@@ -125,7 +134,7 @@ fn assert_view(view: &View, partial: bool, count: bool) {
     assert!(view.has_dynamic_property("_count"));
     assert_eq!(
         view.dynamic_property("_count"),
-        if count { Some(&Value::I64(0)) } else { None }
+        count.then_some(&Value::I64(0))
     );
     assert!(view.has_dynamic_property("_null"));
     assert!(view.dynamic_property("_null").is_none());

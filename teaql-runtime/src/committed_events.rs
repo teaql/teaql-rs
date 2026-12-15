@@ -178,10 +178,9 @@ where
             })?;
         let is_create = new.contains(&key);
         let is_delete = deleted.contains(&key);
-        let base_version = if is_create {
-            None
-        } else {
-            Some(
+        let base_version = match is_create {
+            true => None,
+            false => Some(
                 root.get_original_version(&key)
                     .ok_or_else(|| {
                         DataServiceError::Runtime(RuntimeError::Graph(format!(
@@ -190,7 +189,7 @@ where
                         )))
                     })?
                     .to_string(),
-            )
+            ),
         };
         let mut fields = serde_json::Map::new();
         if !is_delete {
@@ -256,7 +255,7 @@ where
         facts.push(json!({
             "entity_type": key.entity,
             "entity_id": id_text,
-            "operation": if is_delete { "delete" } else if is_create { "create" } else { "update" },
+            "operation": match (is_delete, is_create) { (true, _) => "delete", (_, true) => "create", _ => "update" },
             "base_version": base_version,
             "committed_version": version.to_string(),
             "fields": fields,

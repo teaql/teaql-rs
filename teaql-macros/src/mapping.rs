@@ -317,10 +317,9 @@ pub fn into_relation_json_value_tokens(
     loaded: proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
     if option_inner_type(ty).is_some() {
-        let entity = if option_inner_type(ty).and_then(box_inner_type).is_some() {
-            quote! { *entity }
-        } else {
-            quote! { entity }
+        let entity = match option_inner_type(ty).and_then(box_inner_type).is_some() {
+            true => quote! { *entity },
+            false => quote! { entity },
         };
         return quote! {
             match #value_expr {
@@ -334,10 +333,8 @@ pub fn into_relation_json_value_tokens(
         return quote! {
             {
                 let items = #value_expr;
-                if !items.is_empty() || #loaded {
-                    Some(::teaql_core::Value::List(items.into_iter().map(|entity|
+                (!items.is_empty() || #loaded).then(|| ::teaql_core::Value::List(items.into_iter().map(|entity|
                         ::teaql_core::Value::Json(::teaql_core::Entity::into_json(entity))).collect()))
-                } else { None }
             }
         };
     }
@@ -345,10 +342,8 @@ pub fn into_relation_json_value_tokens(
         return quote! {
             {
                 let list = #value_expr;
-                if list.is_loaded || !list.data.is_empty() {
-                    Some(::teaql_core::Value::List(list.data.into_iter().map(|entity|
+                (list.is_loaded || !list.data.is_empty()).then(|| ::teaql_core::Value::List(list.data.into_iter().map(|entity|
                         ::teaql_core::Value::Json(::teaql_core::Entity::into_json(entity))).collect()))
-                } else { None }
             }
         };
     }

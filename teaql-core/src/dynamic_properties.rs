@@ -41,8 +41,11 @@ impl DynamicPropertyDefinitions {
     }
 
     pub fn validate_value(&self, name: &str, value: &Value) -> Result<(), String> {
-        let Some(declared) = self.data_type(name) else {
-            return Ok(());
+        let declared = match self.data_type(name) {
+            Some(declared) => declared,
+            _ => {
+                return Ok(());
+            }
         };
         let matches = match value {
             Value::Null => true,
@@ -71,10 +74,9 @@ impl DynamicPropertyDefinitions {
             Value::Object(_) | Value::List(_) => declared == DataType::Json,
         };
         if matches {
-            Ok(())
-        } else {
-            Err(format!("invalid dynamic property type: {name}"))
+            return Ok(());
         }
+        Err(format!("invalid dynamic property type: {name}"))
     }
 
     /// Merge schema information only; conflicting declarations never win by row order.

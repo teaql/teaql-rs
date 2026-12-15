@@ -1306,10 +1306,13 @@ impl CompactRow {
         shapes: &mut crate::dynamic_fields::DynamicFieldMergeShapes,
     ) -> Result<(), crate::dynamic_fields::DynamicFieldError> {
         let metadata = self.loaded_relations.get_or_insert_with(Default::default);
-        if let Some(current) = metadata.dynamic_fields.as_mut() {
-            current.merge_loaded(values, shapes)?;
-        } else {
-            metadata.dynamic_fields = Some(values);
+        match metadata.dynamic_fields.as_mut() {
+            Some(current) => {
+                current.merge_loaded(values, shapes)?;
+            }
+            _ => {
+                metadata.dynamic_fields = Some(values);
+            }
         }
         Ok(())
     }
@@ -1567,12 +1570,12 @@ impl CompactRow {
             let names = columns.as_deref().unwrap_or(&self.columns.names);
             if let Some(index) = names.iter().position(|column| column == name) {
                 self.values[index] = value;
-            } else {
-                columns
-                    .get_or_insert_with(|| self.columns.names.to_vec())
-                    .push(name.clone());
-                self.values.push(value);
+                continue;
             }
+            columns
+                .get_or_insert_with(|| self.columns.names.to_vec())
+                .push(name.clone());
+            self.values.push(value);
         }
         if columns.is_some()
             || relation_names.is_some()

@@ -469,17 +469,15 @@ impl SqliteCommittedReceiver {
 }
 fn field(text: &str, limit: usize) -> Result<(), ReceiverError> {
     if text.is_empty() || text.len() > limit {
-        Err(rejected("INVALID_ENVELOPE"))
-    } else {
-        Ok(())
+        return Err(rejected("INVALID_ENVELOPE"));
     }
+    Ok(())
 }
 fn key(secret: &[u8]) -> Result<(), ReceiverError> {
     if !(32..=128).contains(&secret.len()) {
-        Err(rejected("INVALID_CONFIGURATION"))
-    } else {
-        Ok(())
+        return Err(rejected("INVALID_CONFIGURATION"));
     }
+    Ok(())
 }
 fn record(e: &OutboxRecord) -> Result<(), ReceiverError> {
     if e.source_sequence == 0 || e.source_sequence > i64::MAX as u64 {
@@ -554,8 +552,7 @@ fn transcript_mac(secret: &[u8], domain: &[u8], fields: &[&str]) -> HmacSha256 {
 }
 fn fingerprint(text: &str, limit: usize) -> String {
     if field(text, limit).is_err() {
-        "invalid_or_oversize".into()
-    } else {
-        format!("{:x}", Sha256::digest(text.as_bytes()))
+        return "invalid_or_oversize".into();
     }
+    format!("{:x}", Sha256::digest(text.as_bytes()))
 }

@@ -554,8 +554,11 @@ pub fn merge_outer_filter_into_facet_aggregates(
     selection: &mut QuerySelection,
     outer_query: &SelectQuery,
 ) {
-    let Some(filter) = outer_query.filter.clone() else {
-        return;
+    let filter = match outer_query.filter.clone() {
+        Some(filter) => filter,
+        _ => {
+            return;
+        }
     };
     for aggregate in &mut selection.query_options.relation_aggregates {
         if aggregate.query.query.entity == outer_query.entity {

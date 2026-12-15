@@ -177,8 +177,11 @@ impl crate::UserContext {
         &'a self,
         future: F,
     ) -> impl std::future::Future<Output = F::Output> + 'a {
-        let Some(factory) = self.sql_statement_factory() else {
-            return futures_util::future::Either::Left(future);
+        let factory = match self.sql_statement_factory() {
+            Some(factory) => factory,
+            _ => {
+                return futures_util::future::Either::Left(future);
+            }
         };
         futures_util::future::Either::Right(Box::pin(
             teaql_data_service::statement_telemetry::with_sql_statement_telemetry(
@@ -188,25 +191,30 @@ impl crate::UserContext {
         ))
     }
     pub(crate) fn export_sql_diagnostic(&self, entry: &crate::SqlLogEntry) {
-        let Some(state) = &entry.log_context.telemetry else {
-            return;
+        let state = match &entry.log_context.telemetry {
+            Some(state) => state,
+            _ => {
+                return;
+            }
         };
-        let Some(correlation) = state.correlation.clone() else {
-            return;
+        let correlation = match state.correlation.clone() {
+            Some(correlation) => correlation,
+            _ => {
+                return;
+            }
         };
         let path = |nodes: &[teaql_core::TraceNode]| {
             serde_json::to_string(&nodes.iter().map(|node| serde_json::json!({
-                    "kind": if node.kind == teaql_core::TraceKind::AuditReason { "audit_reason".to_owned() } else { format!("{:?}", node.kind).to_ascii_lowercase() }, "name": node.entity_type, "detail": node.comment
+                    "kind": match node.kind == teaql_core::TraceKind::AuditReason { true => "audit_reason".to_owned(), false => format!("{:?}", node.kind).to_ascii_lowercase(), }, "name": node.entity_type, "detail": node.comment
         })).collect::<Vec<_>>()).unwrap_or_else(|_| "[]".into())
         };
         let mut attributes = BTreeMap::<String, RuntimeAttributeValue>::from([
             ("teaql.sql.debug".into(), entry.debug_sql.clone().into()),
             (
                 "teaql.sql.log_mode".into(),
-                if entry.log_context.omission_reason.is_some() {
-                    "omitted"
-                } else {
-                    "masked"
+                match entry.log_context.omission_reason.is_some() {
+                    true => "omitted",
+                    false => "masked",
                 }
                 .into(),
             ),
@@ -286,8 +294,11 @@ pub(crate) fn with_generated_execution_context<T>(
     let mut callback = Some(callback);
     let mut result = None;
     scope.with_context(&mut || {
-        let Some(callback) = callback.take() else {
-            return;
+        let callback = match callback.take() {
+            Some(callback) => callback,
+            _ => {
+                return;
+            }
         };
         result = Some(
             GENERATED_EXECUTION_OWNER.sync_scope(owner, || match factory {

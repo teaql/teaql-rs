@@ -127,14 +127,18 @@ impl StandardTelemetry {
         self.handoff.is_closed()
     }
     fn lifecycle(&self, shutdown: bool) {
-        if shutdown {
-            if !self.handoff.close() {
+        match shutdown {
+            true => {
+                if !self.handoff.close() {
+                    return;
+                }
+                self.span_quota.close();
+                self.log_quota.close();
+            }
+            false if self.is_closed() => {
                 return;
             }
-            self.span_quota.close();
-            self.log_quota.close();
-        } else if self.is_closed() {
-            return;
+            _ => (),
         }
         let (sender, receiver) = std::sync::mpsc::channel();
         // SDK providers have different timeout guarantees. Bound the caller independently
@@ -196,9 +200,9 @@ impl RuntimeTelemetry for StandardTelemetry {
             .unwrap_or_else(|p| p.into_inner());
         if *closed {
             self.health.dropped(Signal::Logs, 1, LossReason::Shutdown);
-        } else {
-            self.delegate.record_diagnostic(event);
+            return;
         }
+        self.delegate.record_diagnostic(event);
     }
     fn start(&self, operation: RuntimeOperation) -> Box<dyn RuntimeTelemetryScope> {
         let closed = self
@@ -206,10 +210,9 @@ impl RuntimeTelemetry for StandardTelemetry {
             .closed
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        let inner = if *closed {
-            crate::NoopRuntimeTelemetry.start(operation)
-        } else {
-            self.delegate.start(operation)
+        let inner = match *closed {
+            true => crate::NoopRuntimeTelemetry.start(operation),
+            false => self.delegate.start(operation),
         };
         Box::new(Scope {
             inner: Some(inner),

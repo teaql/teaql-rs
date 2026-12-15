@@ -4,10 +4,9 @@ use std::{collections::BTreeMap, future::Future};
 struct RequestScope(crate::runtime_logging::ClassifiedRuntimeScope);
 impl Drop for RequestScope {
     fn drop(&mut self) {
-        self.0.failure(if std::thread::panicking() {
-            "mutation_request_error"
-        } else {
-            "mutation_request_cancelled"
+        self.0.failure(match std::thread::panicking() {
+            true => "mutation_request_error",
+            false => "mutation_request_cancelled",
         });
     }
 }

@@ -42,12 +42,15 @@ impl NacosHttpAuthPlugin {
         self.last_error.read().ok().and_then(|value| value.clone())
     }
 
+    fn server_base(server: &str) -> String {
+        let base = server.trim_end_matches('/');
+        if server.starts_with("http://") || server.starts_with("https://") {
+            return base.to_owned();
+        }
+        format!("http://{base}")
+    }
     async fn login_at(&self, server: &str, path: &str) -> Result<LoginResponse, String> {
-        let base = if server.starts_with("http://") || server.starts_with("https://") {
-            server.trim_end_matches('/').to_owned()
-        } else {
-            format!("http://{}", server.trim_end_matches('/'))
-        };
+        let base = Self::server_base(server);
         let response = self
             .client
             .post(format!("{base}/nacos/{path}"))
@@ -115,10 +118,9 @@ impl AuthPlugin for NacosHttpAuthPlugin {
             }
         }
 
-        let failure = if failures.is_empty() {
-            "Nacos supplied no authentication server".to_string()
-        } else {
-            failures.join("; ")
+        let failure = match failures.as_slice() {
+            [] => "Nacos supplied no authentication server".to_string(),
+            errors => errors.join("; "),
         };
         if let Ok(mut authenticated) = self.authenticated.write() {
             *authenticated = false;

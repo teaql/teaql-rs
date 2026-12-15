@@ -552,12 +552,11 @@ mod tests {
     impl FlatFleetRow {
         fn trip_list(&self) -> &teaql_core::SmartList<FlatFleetTripRow> {
             if self.trip_list.is_loaded {
-                &self.trip_list
-            } else {
-                self.root
-                    .resolve_relation_list(Self::ENTITY_NAME, self.id, "trip_list")
-                    .unwrap_or(&self.trip_list)
+                return &self.trip_list;
             }
+            self.root
+                .resolve_relation_list(Self::ENTITY_NAME, self.id, "trip_list")
+                .unwrap_or(&self.trip_list)
         }
 
         fn trip_list_mut(&mut self) -> &mut teaql_core::SmartList<FlatFleetTripRow> {
@@ -998,20 +997,21 @@ mod tests {
     impl QueryExecutor for ConcurrentIdSetExecutor {
         async fn query(&self, request: QueryRequest) -> Result<QueryResult, Self::Error> {
             let id_only = request.query.projection == ["id"];
-            let rows = if id_only {
-                self.id_queries
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                vec![
-                    Record::from([(String::from("id"), Value::U64(1))]),
-                    Record::from([(String::from("id"), Value::U64(2))]),
-                ]
-            } else {
-                vec![Record::from([
+            let rows = match id_only {
+                true => {
+                    self.id_queries
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                    vec![
+                        Record::from([(String::from("id"), Value::U64(1))]),
+                        Record::from([(String::from("id"), Value::U64(2))]),
+                    ]
+                }
+                false => vec![Record::from([
                     (String::from("id"), Value::U64(1)),
                     (String::from("version"), Value::I64(1)),
                     (String::from("name"), Value::Text("order-1".to_owned())),
-                ])]
+                ])],
             };
             Ok(QueryResult {
                 rows: rows
@@ -2639,11 +2639,13 @@ mod tests {
         ];
 
         let query = repo.relation_query("lines", &parent_rows).unwrap();
-        let Some(Expr::Binary { right, .. }) = query.filter else {
-            panic!("relation query should contain an IN filter")
+        let right = match query.filter {
+            Some(Expr::Binary { right, .. }) => right,
+            _ => panic!("relation query should contain an IN filter"),
         };
-        let Expr::Value(Value::List(ids)) = *right else {
-            panic!("relation IN filter should contain identity values")
+        let ids = match *right {
+            Expr::Value(Value::List(ids)) => ids,
+            _ => panic!("relation IN filter should contain identity values"),
         };
         assert_eq!(ids, vec![Value::U64(11), Value::U64(12)]);
         // let compiled = repo.compile(&query).unwrap();
@@ -2805,10 +2807,17 @@ mod tests {
         assert_eq!(captured.order_by[0], OrderBy::desc("name"));
         assert_eq!(captured.order_by[1], OrderBy::asc("id"));
         for (index, parent) in parents.iter().enumerate() {
-            let Some(Value::List(lines)) = parent.get("lines") else {
-                panic!("missing relation lines")
+            let lines = match parent.get("lines") {
+                Some(Value::List(lines)) => lines,
+                _ => panic!("missing relation lines"),
             };
-            assert_eq!(lines.len(), if index < 2 { 3 } else { 0 });
+            assert_eq!(
+                lines.len(),
+                match index < 2 {
+                    true => 3,
+                    false => 0,
+                }
+            );
             assert!(lines.iter().all(|line| match line {
                 Value::Object(line) => !line.contains_key(teaql_core::PARTITION_RANK_PROPERTY),
                 _ => false,

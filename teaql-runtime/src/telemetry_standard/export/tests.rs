@@ -377,10 +377,11 @@ fn real_sdk_encoders_keep_resource_scope_and_signal_units() {
                     )
                 )));
     }
-    let Some(opentelemetry_proto::tonic::metrics::v1::metric::Data::Sum(sum)) =
-        &metric.resource_metrics[0].scope_metrics[0].metrics[0].data
-    else {
-        panic!("missing official metric data");
+    let sum = match &metric.resource_metrics[0].scope_metrics[0].metrics[0].data {
+        Some(opentelemetry_proto::tonic::metrics::v1::metric::Data::Sum(sum)) => sum,
+        _ => {
+            panic!("missing official metric data");
+        }
     };
     assert_eq!(sum.data_points.len(), 2);
     assert_eq!(health.counts(Signal::Traces), (0, 1, [1, 0, 0]));

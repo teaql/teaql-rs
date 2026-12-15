@@ -125,11 +125,10 @@ pub fn to_prometheus_exposition(metrics: &[Metric]) -> String {
 
 fn format_labels(labels: &[(String, String)]) -> String {
     if labels.is_empty() {
-        String::new()
-    } else {
-        let pairs: Vec<String> = labels.iter().map(|(k, v)| format!("{k}=\"{v}\"")).collect();
-        format!("{{{}}}", pairs.join(","))
+        return String::new();
     }
+    let pairs: Vec<String> = labels.iter().map(|(k, v)| format!("{k}=\"{v}\"")).collect();
+    format!("{{{}}}", pairs.join(","))
 }
 
 #[cfg(test)]

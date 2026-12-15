@@ -99,26 +99,24 @@ impl QueryOperation {
         if let Some(method) = &self.method {
             let argument = self.alias.as_deref().map(literal).unwrap_or_else(|| {
                 if self.kind == QueryOperationKind::RelationSelect {
-                    "...".to_owned()
-                } else {
-                    String::new()
+                    return "...".to_owned();
                 }
+                String::new()
             });
-            format!("{method}({argument})")
-        } else {
-            format!(
-                "framework: {}{}{}",
-                self.kind.label(),
-                self.relation
-                    .as_ref()
-                    .map(|value| format!(" {value}"))
-                    .unwrap_or_default(),
-                self.alias
-                    .as_deref()
-                    .map(|value| format!(" {}", literal(value)))
-                    .unwrap_or_default()
-            )
+            return format!("{method}({argument})");
         }
+        format!(
+            "framework: {}{}{}",
+            self.kind.label(),
+            self.relation
+                .as_ref()
+                .map(|value| format!(" {value}"))
+                .unwrap_or_default(),
+            self.alias
+                .as_deref()
+                .map(|value| format!(" {}", literal(value)))
+                .unwrap_or_default()
+        )
     }
 }
 
@@ -171,21 +169,22 @@ impl QueryRequestTraceNode {
                 if indices.contains_key(&key) {
                     continue;
                 }
-                let parent_id = if let Some(parent) = scope.parent_request() {
-                    *indices
+                let parent_id = match scope.parent_request() {
+                    Some(parent) => *indices
                         .get(&identity(parent))
-                        .expect("parent emitted before child")
-                } else {
-                    let id = nodes.len();
-                    nodes.push(Self {
-                        id,
-                        parent_id: None,
-                        kind: TraceKind::Purpose,
-                        name: scope.request_name().into(),
-                        detail: scope.purpose().into(),
-                        method: None,
-                    });
-                    id
+                        .expect("parent emitted before child"),
+                    _ => {
+                        let id = nodes.len();
+                        nodes.push(Self {
+                            id,
+                            parent_id: None,
+                            kind: TraceKind::Purpose,
+                            name: scope.request_name().into(),
+                            detail: scope.purpose().into(),
+                            method: None,
+                        });
+                        id
+                    }
                 };
                 let id = nodes.len();
                 nodes.push(Self {
@@ -212,7 +211,7 @@ impl QueryRequestTraceNode {
                 .iter()
                 .map(|node| {
                     let mut value = serde_json::json!({"id":node.id,"parentId":node.parent_id,
-                "kind":if node.kind == TraceKind::Purpose {"purpose"} else {"comment"},
+                "kind":match node.kind == TraceKind::Purpose { true => "purpose", false => "comment", },
                 "name":node.name,"detail":node.detail});
                     if let Some(method) = &node.method {
                         value["method"] = method.clone().into();

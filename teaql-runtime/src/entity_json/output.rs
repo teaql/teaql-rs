@@ -148,9 +148,12 @@ impl Writer<'_> {
                     _ => return Err(failure("WIRE_INVALID_TYPE", &child, &child_path)),
                 }
             }
-            let Some(value) = value else { continue };
-            let json = if let Kind::One { target } = &field.kind {
-                match value {
+            let value = match value {
+                Some(value) => value,
+                _ => continue,
+            };
+            let json = match &field.kind {
+                Kind::One { target } => match value {
                     Value::Null if field.nullable => {
                         self.tick(depth + 1, budget, &child, &child_path)?;
                         Json::Null
@@ -165,70 +168,86 @@ impl Writer<'_> {
                         budget,
                     )?,
                     _ => return Err(failure("WIRE_ENTITY_OBJECT_REQUIRED", &child, &child_path)),
-                }
-            } else if let Kind::Many { target } = &field.kind {
-                self.tick(depth + 1, budget, &child, &child_path)?;
-                let Value::List(values) = value else {
-                    return Err(failure("WIRE_INVALID_TYPE", &child, &child_path));
-                };
-                let mut items = Vec::with_capacity(values.len().min(*budget));
-                for (index, value) in values.iter().enumerate() {
-                    let index_location = child.clone().element(index);
-                    let index_path = pointer(&child_path, &index.to_string());
-                    let Value::Object(record) = value else {
-                        return Err(failure(
-                            "WIRE_ENTITY_OBJECT_REQUIRED",
-                            &index_location,
-                            &index_path,
-                        ));
-                    };
-                    items.push(self.write_entity(
-                        target,
-                        record,
-                        profile,
-                        &index_location,
-                        &index_path,
-                        depth + 2,
-                        budget,
-                    )?);
-                }
-                Json::Array(items)
-            } else if matches!(field.kind, Kind::Json) {
-                let json = scalar::write(field, value, &child, &child_path)?;
-                self.check_json(&json, &child, &child_path, depth + 1, budget)?;
-                json
-            } else {
-                if let Kind::Reference { target, .. } = &field.kind {
-                    if self.identity.is_some() && !matches!(value, Value::Null) {
-                        let schema = self.schema(target, &child, &child_path)?;
-                        let identity = schema
-                            .fields
-                            .iter()
-                            .find(|f| matches!(f.kind, Kind::Id))
-                            .expect("validated identity");
-                        let partial = BTreeMap::from([(identity.record.clone(), value.clone())]);
-                        output.insert(
-                            spelling,
-                            self.write_entity(
+                },
+                _ => match &field.kind {
+                    Kind::Many { target } => {
+                        self.tick(depth + 1, budget, &child, &child_path)?;
+                        let values = match value {
+                            Value::List(values) => values,
+                            _ => {
+                                return Err(failure("WIRE_INVALID_TYPE", &child, &child_path));
+                            }
+                        };
+                        let mut items = Vec::with_capacity(values.len().min(*budget));
+                        for (index, value) in values.iter().enumerate() {
+                            let index_location = child.clone().element(index);
+                            let index_path = pointer(&child_path, &index.to_string());
+                            let record = match value {
+                                Value::Object(record) => record,
+                                _ => {
+                                    return Err(failure(
+                                        "WIRE_ENTITY_OBJECT_REQUIRED",
+                                        &index_location,
+                                        &index_path,
+                                    ));
+                                }
+                            };
+                            items.push(self.write_entity(
                                 target,
-                                &partial,
+                                record,
                                 profile,
-                                &child,
-                                &child_path,
-                                depth + 1,
+                                &index_location,
+                                &index_path,
+                                depth + 2,
                                 budget,
-                            )?,
-                        );
-                        continue;
+                            )?);
+                        }
+                        Json::Array(items)
                     }
-                    self.tick(depth + 1, budget, &child, &child_path)?;
-                    let reference = Field::new(&field.canonical, &field.record, Kind::Id)
-                        .nullable(field.nullable);
-                    scalar::write(&reference, value, &child, &child_path)?
-                } else {
-                    self.tick(depth + 1, budget, &child, &child_path)?;
-                    scalar::write(field, value, &child, &child_path)?
-                }
+                    _ => match field.kind {
+                        Kind::Json => {
+                            let json = scalar::write(field, value, &child, &child_path)?;
+                            self.check_json(&json, &child, &child_path, depth + 1, budget)?;
+                            json
+                        }
+                        _ => match &field.kind {
+                            Kind::Reference { target, .. } => {
+                                if self.identity.is_some() && !matches!(value, Value::Null) {
+                                    let schema = self.schema(target, &child, &child_path)?;
+                                    let identity = schema
+                                        .fields
+                                        .iter()
+                                        .find(|f| matches!(f.kind, Kind::Id))
+                                        .expect("validated identity");
+                                    let partial =
+                                        BTreeMap::from([(identity.record.clone(), value.clone())]);
+                                    output.insert(
+                                        spelling,
+                                        self.write_entity(
+                                            target,
+                                            &partial,
+                                            profile,
+                                            &child,
+                                            &child_path,
+                                            depth + 1,
+                                            budget,
+                                        )?,
+                                    );
+                                    continue;
+                                }
+                                self.tick(depth + 1, budget, &child, &child_path)?;
+                                let reference =
+                                    Field::new(&field.canonical, &field.record, Kind::Id)
+                                        .nullable(field.nullable);
+                                scalar::write(&reference, value, &child, &child_path)?
+                            }
+                            _ => {
+                                self.tick(depth + 1, budget, &child, &child_path)?;
+                                scalar::write(field, value, &child, &child_path)?
+                            }
+                        },
+                    },
+                },
             };
             output.insert(spelling, json);
         }

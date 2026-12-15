@@ -34,10 +34,9 @@ impl Default for ServiceInfo {
             git_commit: None,
             build_time: None,
             rust_version: None,
-            profile: if cfg!(debug_assertions) {
-                "debug".to_string()
-            } else {
-                "release".to_string()
+            profile: match cfg!(debug_assertions) {
+                true => "debug".to_string(),
+                false => "release".to_string(),
             },
         }
     }

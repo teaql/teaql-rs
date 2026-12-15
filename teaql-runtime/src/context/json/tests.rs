@@ -159,8 +159,9 @@ fn wire_record_nonfinite_value_must_not_be_confused_with_loaded_null() {
         let record = entity
             .borrowed_json_values(&mut teaql_core::EntityJsonTraversal::default())
             .unwrap();
-        let Value::F64(actual) = record["ratio"] else {
-            panic!("non-finite value lost its kind")
+        let actual = match record["ratio"] {
+            Value::F64(actual) => actual,
+            _ => panic!("non-finite value lost its kind"),
         };
         assert_eq!(actual.to_bits(), value.to_bits());
         assert_eq!(record["name"], Value::Null);
@@ -196,12 +197,14 @@ fn wire_record_nested_values_keep_exact_types_without_changing_state() {
         .unwrap();
     assert_eq!(record["id"], Value::U64(u64::MAX));
     assert_eq!(record["version"], Value::I64(i64::MAX));
-    let Value::Decimal(price) = record["price"] else {
-        panic!("Decimal lost its kind")
+    let price = match record["price"] {
+        Value::Decimal(price) => price,
+        _ => panic!("Decimal lost its kind"),
     };
     assert_eq!(price.to_string(), "3.50");
-    let Value::Object(child) = &record["parent"] else {
-        panic!("child lost native values")
+    let child = match &record["parent"] {
+        Value::Object(child) => child,
+        _ => panic!("child lost native values"),
     };
     assert!(matches!(child["ratio"], Value::F64(value) if value.is_infinite()));
     assert!(!child.contains_key("name"));
@@ -688,7 +691,10 @@ fn native_batches_construct_geometry_per_shape_not_per_row() {
         for index in 0..count {
             let row = native_row::<JsonProbe>(
                 &descriptor,
-                if index % 2 == 0 { &null } else { &value },
+                match index % 2 {
+                    0 => &null,
+                    _ => &value,
+                },
                 &mut shapes,
             )
             .unwrap();

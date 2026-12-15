@@ -34,6 +34,29 @@ struct ContinuousPageExecution {
     seek_cursor_id: Option<String>,
 }
 
+fn request_trace(query: &SelectQuery, capture: bool) -> Vec<teaql_core::TraceNode> {
+    if capture {
+        return query.trace_chain.clone();
+    }
+    Vec::new()
+}
+
+fn take_request_trace(query: &mut SelectQuery, capture: bool) -> Vec<teaql_core::TraceNode> {
+    if capture {
+        return std::mem::take(&mut query.trace_chain);
+    }
+    query.trace_chain.clear();
+    Vec::new()
+}
+
+/// Earlier events need a copy. The last event can take ownership.
+fn batch_event_value<T: Clone + Default>(value: &mut T, index: usize, count: usize) -> T {
+    if index + 1 == count {
+        return std::mem::take(value);
+    }
+    value.clone()
+}
+
 fn with_total_count<T>(mut list: SmartList<T>, total_count: Option<u64>) -> SmartList<T> {
     if let Some(total_count) = total_count {
         list.total_count = Some(total_count);
@@ -142,8 +165,11 @@ where
                 continue;
             }
             let loaded = record.take_loaded_relation(&relation.name);
-            let Some(value) = record.remove(&relation.name) else {
-                continue;
+            let value = match record.remove(&relation.name) {
+                Some(value) => value,
+                _ => {
+                    continue;
+                }
             };
             if !relation.many
                 && let Some(list) = loaded.as_ref().filter(|list| !list.facets.is_empty())
@@ -163,11 +189,12 @@ where
                 continue;
             }
             let mut facets = BTreeMap::new();
-            let mut child_records = if let Some(list) = loaded {
-                facets = list.facets;
-                list.data
-            } else {
-                match value {
+            let mut child_records = match loaded {
+                Some(list) => {
+                    facets = list.facets;
+                    list.data
+                }
+                _ => match value {
                     Value::Object(child) => vec![CompactRow::from_map(child)],
                     Value::List(values) => values
                         .into_iter()
@@ -181,7 +208,7 @@ where
                         record.insert(relation.name, other);
                         continue;
                     }
-                }
+                },
             };
 
             for child in &mut child_records {
@@ -211,29 +238,32 @@ where
                         "loaded reverse relation owner is missing its u64 id",
                     )
                 })?;
-                if relation.many {
-                    context.decode_compact_smart_list_into_graph(
-                        &relation.target_entity,
-                        SmartList {
-                            facets,
-                            ..SmartList::new(child_records)
-                        },
-                        root,
-                        graph,
-                        entity_name,
-                        owner_id,
-                        &relation.name,
-                    )?;
-                } else {
-                    context.decode_compact_entity_option_into_graph(
-                        &relation.target_entity,
-                        child_records,
-                        root,
-                        graph,
-                        entity_name,
-                        owner_id,
-                        &relation.name,
-                    )?;
+                match relation.many {
+                    true => {
+                        context.decode_compact_smart_list_into_graph(
+                            &relation.target_entity,
+                            SmartList {
+                                facets,
+                                ..SmartList::new(child_records)
+                            },
+                            root,
+                            graph,
+                            entity_name,
+                            owner_id,
+                            &relation.name,
+                        )?;
+                    }
+                    false => {
+                        context.decode_compact_entity_option_into_graph(
+                            &relation.target_entity,
+                            child_records,
+                            root,
+                            graph,
+                            entity_name,
+                            owner_id,
+                            &relation.name,
+                        )?;
+                    }
                 }
                 continue;
             }
@@ -428,8 +458,11 @@ where
         if query.projection.is_empty() {
             return;
         }
-        let Some(descriptor) = self.data_service.metadata.context.entity(&query.entity) else {
-            return;
+        let descriptor = match self.data_service.metadata.context.entity(&query.entity) {
+            Some(descriptor) => descriptor,
+            _ => {
+                return;
+            }
         };
         if let Some(id) = descriptor.id_property() {
             ensure_projection(query, &id.name);
@@ -602,26 +635,35 @@ where
         {
             return (query, None);
         }
-        let Some(options) = query.continuous_page_fetch.as_ref() else {
-            self.data_service
-                .metadata
-                .context
-                .observe_continuous_page("DISABLED", None);
-            return (query, None);
+        let options = match query.continuous_page_fetch.as_ref() {
+            Some(options) => options,
+            _ => {
+                self.data_service
+                    .metadata
+                    .context
+                    .observe_continuous_page("DISABLED", None);
+                return (query, None);
+            }
         };
-        let Some(slice) = query.slice.as_ref() else {
-            self.data_service
-                .metadata
-                .context
-                .observe_continuous_page("OFFSET_FALLBACK:INVALID_SLICE", None);
-            return (query, None);
+        let slice = match query.slice.as_ref() {
+            Some(slice) => slice,
+            _ => {
+                self.data_service
+                    .metadata
+                    .context
+                    .observe_continuous_page("OFFSET_FALLBACK:INVALID_SLICE", None);
+                return (query, None);
+            }
         };
-        let Some(page_size) = slice.limit else {
-            self.data_service
-                .metadata
-                .context
-                .observe_continuous_page("OFFSET_FALLBACK:INVALID_SLICE", None);
-            return (query, None);
+        let page_size = match slice.limit {
+            Some(page_size) => page_size,
+            _ => {
+                self.data_service
+                    .metadata
+                    .context
+                    .observe_continuous_page("OFFSET_FALLBACK:INVALID_SLICE", None);
+                return (query, None);
+            }
         };
         if query.partition_by.is_some()
             || !query.aggregates.is_empty()
@@ -723,12 +765,18 @@ where
         execution: &Option<ContinuousPageExecution>,
         rows: &[teaql_core::CompactRow],
     ) {
-        let Some(execution) = execution else { return };
+        let execution = match execution {
+            Some(execution) => execution,
+            _ => return,
+        };
         if rows.len() as u64 != execution.page_size {
             return;
         }
-        let Some(boundary) = rows.last().and_then(|row| row.get("id")).cloned() else {
-            return;
+        let boundary = match rows.last().and_then(|row| row.get("id")).cloned() {
+            Some(boundary) => boundary,
+            _ => {
+                return;
+            }
         };
         let cursor_id = format!(
             "cpg_{:x}",
@@ -760,17 +808,19 @@ where
                 .metadata
                 .context
                 .observe_continuous_page("OFFSET_FALLBACK:STORE_UNAVAILABLE", None);
-        } else if execution.optimized {
+            return;
+        }
+        if execution.optimized {
             self.data_service
                 .metadata
                 .context
                 .observe_continuous_page("CURSOR_SEEK", execution.seek_cursor_id.clone());
-        } else {
-            self.data_service
-                .metadata
-                .context
-                .observe_continuous_page("OFFSET_FALLBACK:FIRST_PAGE", None);
+            return;
         }
+        self.data_service
+            .metadata
+            .context
+            .observe_continuous_page("OFFSET_FALLBACK:FIRST_PAGE", None);
     }
 
     fn continuous_page_query_key(&self, query: &SelectQuery, namespace: &str) -> String {
@@ -833,26 +883,35 @@ where
         {
             return Ok((query, None));
         }
-        let Some(options) = query.id_set_pagination.clone() else {
-            self.data_service
-                .metadata
-                .context
-                .observe_id_set("ID_SET_DISABLED", None);
-            return Ok((query, None));
+        let options = match query.id_set_pagination.clone() {
+            Some(options) => options,
+            _ => {
+                self.data_service
+                    .metadata
+                    .context
+                    .observe_id_set("ID_SET_DISABLED", None);
+                return Ok((query, None));
+            }
         };
-        let Some(slice) = query.slice else {
-            self.data_service
-                .metadata
-                .context
-                .observe_id_set("ID_SET_FALLBACK_UNSUPPORTED_SHAPE", None);
-            return Ok((query, None));
+        let slice = match query.slice {
+            Some(slice) => slice,
+            _ => {
+                self.data_service
+                    .metadata
+                    .context
+                    .observe_id_set("ID_SET_FALLBACK_UNSUPPORTED_SHAPE", None);
+                return Ok((query, None));
+            }
         };
-        let Some(_page_size) = slice.limit else {
-            self.data_service
-                .metadata
-                .context
-                .observe_id_set("ID_SET_FALLBACK_UNSUPPORTED_SHAPE", None);
-            return Ok((query, None));
+        let _page_size = match slice.limit {
+            Some(_page_size) => _page_size,
+            _ => {
+                self.data_service
+                    .metadata
+                    .context
+                    .observe_id_set("ID_SET_FALLBACK_UNSUPPORTED_SHAPE", None);
+                return Ok((query, None));
+            }
         };
         if query.continuous_page_fetch.is_some()
             || query.partition_by.is_some()
@@ -962,12 +1021,15 @@ where
                 let rows = self.fetch_prepared_query_owned(id_query).await?;
                 let mut ids = Vec::with_capacity(rows.len());
                 for row in rows {
-                    let Some(id) = row.get("id").and_then(Value::try_u64) else {
-                        self.data_service
-                            .metadata
-                            .context
-                            .observe_id_set("ID_SET_FALLBACK_UNSUPPORTED_SHAPE", None);
-                        return Ok((query, None));
+                    let id = match row.get("id").and_then(Value::try_u64) {
+                        Some(id) => id,
+                        _ => {
+                            self.data_service
+                                .metadata
+                                .context
+                                .observe_id_set("ID_SET_FALLBACK_UNSUPPORTED_SHAPE", None);
+                            return Ok((query, None));
+                        }
                     };
                     ids.push(id);
                 }
@@ -1034,20 +1096,16 @@ where
             .copied()
             .map(Value::U64)
             .collect::<Vec<_>>();
+        let (limit, filter) = match page_ids.as_slice() {
+            [] => (0, Expr::value(false)),
+            _ => (page_size as u64, Expr::in_list("id", page_ids)),
+        };
         query.slice = Some(teaql_core::Slice {
             offset: 0,
-            limit: Some(if page_ids.is_empty() {
-                0
-            } else {
-                page_size as u64
-            }),
+            limit: Some(limit),
         });
         query.id_set_pagination = None;
-        query = if page_ids.is_empty() {
-            query.and_filter(Expr::value(false))
-        } else {
-            query.and_filter(Expr::in_list("id", page_ids))
-        };
+        query = query.and_filter(filter);
         Ok((query, Some(retained.ids.len() as u64)))
     }
 
@@ -1128,11 +1186,7 @@ where
         let capture_metadata = self.data_service.metadata.capture_execution_metadata();
         let request = teaql_data_service::QueryRequest {
             query: query.clone(),
-            trace_chain: if capture_metadata {
-                query.trace_chain.clone()
-            } else {
-                Default::default()
-            },
+            trace_chain: request_trace(&query, capture_metadata),
             intent: self
                 .request_intent_for(&query)
                 .map_err(DataServiceError::Runtime)?,
@@ -1140,41 +1194,45 @@ where
             capture_execution_metadata: capture_metadata,
         };
 
-        let chunks = if let Some(selection) = &query.dynamic_field_selection {
-            let store = self
-                .data_service
-                .executor
-                .dynamic_field_store()
-                .ok_or_else(|| {
-                    DataServiceError::Runtime(RuntimeError::DynamicField(
-                        teaql_core::dynamic_fields::DynamicFieldError {
-                            code: "DYNAMIC_FIELD_STORAGE_UNSUPPORTED",
-                            field: query.entity.clone(),
-                        },
-                    ))
-                })?;
-            let plan = self
-                .data_service
-                .metadata
-                .context
-                .prepare_dynamic_field_stream(store, &query.entity, selection, &request.intent)
-                .map_err(|error| DataServiceError::Runtime(RuntimeError::DynamicField(error)))?;
-            let observer = capture_metadata.then(|| {
-                std::sync::Arc::new(move |metadata| scoped.record_query_metadata(&metadata))
-                    as teaql_data_service::ExecutionObserver<'_>
-            });
-            self.data_service
-                .executor
-                .query_stream_with_dynamic_fields(request, chunk_size, plan, observer)
-                .map_err(|error| DataServiceError::Runtime(RuntimeError::DynamicField(error)))?
-        } else if capture_metadata {
-            self.data_service.executor.query_stream_observed(
-                request,
-                chunk_size,
-                std::sync::Arc::new(move |metadata| scoped.record_query_metadata(&metadata)),
-            )
-        } else {
-            self.data_service.executor.query_stream(request, chunk_size)
+        let chunks = match &query.dynamic_field_selection {
+            Some(selection) => {
+                let store = self
+                    .data_service
+                    .executor
+                    .dynamic_field_store()
+                    .ok_or_else(|| {
+                        DataServiceError::Runtime(RuntimeError::DynamicField(
+                            teaql_core::dynamic_fields::DynamicFieldError {
+                                code: "DYNAMIC_FIELD_STORAGE_UNSUPPORTED",
+                                field: query.entity.clone(),
+                            },
+                        ))
+                    })?;
+                let plan = self
+                    .data_service
+                    .metadata
+                    .context
+                    .prepare_dynamic_field_stream(store, &query.entity, selection, &request.intent)
+                    .map_err(|error| {
+                        DataServiceError::Runtime(RuntimeError::DynamicField(error))
+                    })?;
+                let observer = capture_metadata.then(|| {
+                    std::sync::Arc::new(move |metadata| scoped.record_query_metadata(&metadata))
+                        as teaql_data_service::ExecutionObserver<'_>
+                });
+                self.data_service
+                    .executor
+                    .query_stream_with_dynamic_fields(request, chunk_size, plan, observer)
+                    .map_err(|error| DataServiceError::Runtime(RuntimeError::DynamicField(error)))?
+            }
+            _ => match capture_metadata {
+                true => self.data_service.executor.query_stream_observed(
+                    request,
+                    chunk_size,
+                    std::sync::Arc::new(move |metadata| scoped.record_query_metadata(&metadata)),
+                ),
+                false => self.data_service.executor.query_stream(request, chunk_size),
+            },
         };
         use futures_util::StreamExt;
         let property_definitions = query.dynamic_property_definitions.clone();
@@ -1241,13 +1299,12 @@ where
         let nested_scope = query
             .request_scope()
             .is_some_and(|scope| scope.parent_request().is_some());
-        let query = if outer_materialization && !nested_scope {
-            query
+        let query = match outer_materialization && !nested_scope {
+            true => query
                 .clone()
                 .prepare_for_list()
-                .map_err(|message| DataServiceError::Runtime(RuntimeError::Graph(message)))?
-        } else {
-            query.clone()
+                .map_err(|message| DataServiceError::Runtime(RuntimeError::Graph(message)))?,
+            false => query.clone(),
         };
         if query.requires_statistical_plan() {
             if !relation_aggregates.is_empty()
@@ -1337,11 +1394,7 @@ where
         let capture_metadata = self.data_service.metadata.capture_execution_metadata();
         let request = teaql_data_service::QueryRequest {
             query: query.clone(),
-            trace_chain: if capture_metadata {
-                query.trace_chain.clone()
-            } else {
-                Default::default()
-            },
+            trace_chain: request_trace(query, capture_metadata),
             intent: self
                 .request_intent_for(query)
                 .map_err(DataServiceError::Runtime)?,
@@ -1379,12 +1432,7 @@ where
         }
         let property_definitions = query.dynamic_property_definitions.clone();
         let capture_metadata = self.data_service.metadata.capture_execution_metadata();
-        let trace_chain = if capture_metadata {
-            std::mem::take(&mut query.trace_chain)
-        } else {
-            query.trace_chain.clear();
-            Vec::new()
-        };
+        let trace_chain = take_request_trace(&mut query, capture_metadata);
         let request = teaql_data_service::QueryRequest {
             trace_chain,
             intent: self
@@ -1414,12 +1462,7 @@ where
     ) -> Result<Vec<teaql_core::CompactRow>, DataServiceError<E::Error>> {
         let property_definitions = query.dynamic_property_definitions.clone();
         let capture_metadata = self.data_service.metadata.capture_execution_metadata();
-        let trace_chain = if capture_metadata {
-            std::mem::take(&mut query.trace_chain)
-        } else {
-            query.trace_chain.clear();
-            Vec::new()
-        };
+        let trace_chain = take_request_trace(&mut query, capture_metadata);
         let request = teaql_data_service::QueryRequest {
             trace_chain,
             intent: self
@@ -1602,13 +1645,13 @@ where
     where
         T: Entity,
     {
-        let scoped = if query.dynamic_field_selection.is_some() && self.request_intent.is_none() {
-            Some(Box::new(
+        let scoped = match query.dynamic_field_selection.is_some() && self.request_intent.is_none()
+        {
+            true => Some(Box::new(
                 self.query_scoped_service(query)
                     .map_err(DataServiceError::Runtime)?,
-            ))
-        } else {
-            None
+            )),
+            false => None,
         };
         let service = scoped.as_deref().unwrap_or(self);
         let mut query = service
@@ -1619,12 +1662,13 @@ where
         let selection = query.dynamic_field_selection.clone();
         let rows = service.fetch_prepared_compact_owned(query).await?;
         let root = crate::EntityRuntimeState::default();
-        let decoded = if let Some(selection) = selection.as_ref().filter(|_| !rows.is_empty()) {
-            service
-                .decode_with_dynamic_fields::<T>(rows, &root, selection)
-                .await
-        } else {
-            decode_compact_rows::<T>(rows, &root).map_err(DataServiceError::Entity)
+        let decoded = match selection.as_ref().filter(|_| !rows.is_empty()) {
+            Some(selection) => {
+                service
+                    .decode_with_dynamic_fields::<T>(rows, &root, selection)
+                    .await
+            }
+            _ => decode_compact_rows::<T>(rows, &root).map_err(DataServiceError::Entity),
         };
         decoded.map(SmartList::from)
     }
@@ -1637,13 +1681,13 @@ where
     where
         T: Entity,
     {
-        let scoped = if query.dynamic_field_selection.is_some() && self.request_intent.is_none() {
-            Some(Box::new(
+        let scoped = match query.dynamic_field_selection.is_some() && self.request_intent.is_none()
+        {
+            true => Some(Box::new(
                 self.query_scoped_service_with_aggregates(query, relation_aggregates)
                     .map_err(DataServiceError::Runtime)?,
-            ))
-        } else {
-            None
+            )),
+            false => None,
         };
         let service = scoped.as_deref().unwrap_or(self);
         let mut query = query.clone();
@@ -1652,16 +1696,17 @@ where
         let rows = service
             .fetch_all_with_relation_aggregates_internal(&query, relation_aggregates)
             .await?;
-        let decoded = if let Some(selection) = query
+        let decoded = match query
             .dynamic_field_selection
             .as_ref()
             .filter(|_| !rows.is_empty())
         {
-            service
-                .decode_with_dynamic_fields::<T>(rows, &root, selection)
-                .await
-        } else {
-            decode_compact_rows::<T>(rows, &root).map_err(DataServiceError::Entity)
+            Some(selection) => {
+                service
+                    .decode_with_dynamic_fields::<T>(rows, &root, selection)
+                    .await
+            }
+            _ => decode_compact_rows::<T>(rows, &root).map_err(DataServiceError::Entity),
         };
         decoded.map(SmartList::from)
     }
@@ -1719,11 +1764,12 @@ where
             .prepare_nested_statistical_layers(query)
             .map_err(DataServiceError::Runtime)?;
         let rows = self.fetch_prepared_query_owned(query).await?;
-        let decoded = if let Some(selection) = selection.as_ref().filter(|_| !rows.is_empty()) {
-            self.decode_with_dynamic_fields::<T>(rows, &root, selection)
-                .await
-        } else {
-            decode_compact_rows::<T>(rows, &root).map_err(DataServiceError::Entity)
+        let decoded = match selection.as_ref().filter(|_| !rows.is_empty()) {
+            Some(selection) => {
+                self.decode_with_dynamic_fields::<T>(rows, &root, selection)
+                    .await
+            }
+            _ => decode_compact_rows::<T>(rows, &root).map_err(DataServiceError::Entity),
         };
         decoded
             .map(SmartList::from)
@@ -1834,13 +1880,13 @@ where
                         "identity graph was already frozen",
                     ))
                 })?;
-                let decoded =
-                    if let Some(selection) = selection.as_ref().filter(|_| !rows.is_empty()) {
+                let decoded = match selection.as_ref().filter(|_| !rows.is_empty()) {
+                    Some(selection) => {
                         self.decode_with_dynamic_fields::<T>(rows, &root, selection)
                             .await
-                    } else {
-                        decode_compact_rows::<T>(rows, &root).map_err(DataServiceError::Entity)
-                    };
+                    }
+                    _ => decode_compact_rows::<T>(rows, &root).map_err(DataServiceError::Entity),
+                };
                 return decoded
                     .map(SmartList::from)
                     .map(|list| with_total_count(list, id_set_total_count));
@@ -1848,42 +1894,46 @@ where
             let mut rows = self
                 .fetch_prepared_all_with_aggregates(&root_query, relation_aggregates, true)
                 .await?;
-            let root = if let Some((query_plans, behavior_plans)) = flat_plans {
-                let root = crate::EntityRuntimeState::default();
-                let mut graph = crate::EntityGraphBuilder::default();
-                let traced = self
-                    .scoped_data_service_internal(root_query.entity.clone())
-                    .with_trace_context(root_query.trace_chain.clone());
-                traced
-                    .hydrate_flat_plans_internal(&mut rows, &query_plans, &root, &mut graph)
-                    .await?;
-                traced
-                    .hydrate_flat_plans_internal(&mut rows, &behavior_plans, &root, &mut graph)
-                    .await?;
-                root.freeze_graph(graph).map_err(|_| {
-                    DataServiceError::Entity(teaql_core::EntityError::new(
-                        &root_query.entity,
-                        "identity graph was already frozen",
-                    ))
-                })?;
-                root
-            } else {
-                let traced = self
-                    .scoped_data_service_internal(root_query.entity.clone())
-                    .with_trace_context(root_query.trace_chain.clone());
-                traced.enhance_relations_internal(&mut rows).await?;
-                self.attach_flat_relation_graph(&root_query.entity, &mut rows)
-                    .map_err(DataServiceError::Entity)?
+            let root = match flat_plans {
+                Some((query_plans, behavior_plans)) => {
+                    let root = crate::EntityRuntimeState::default();
+                    let mut graph = crate::EntityGraphBuilder::default();
+                    let traced = self
+                        .scoped_data_service_internal(root_query.entity.clone())
+                        .with_trace_context(root_query.trace_chain.clone());
+                    traced
+                        .hydrate_flat_plans_internal(&mut rows, &query_plans, &root, &mut graph)
+                        .await?;
+                    traced
+                        .hydrate_flat_plans_internal(&mut rows, &behavior_plans, &root, &mut graph)
+                        .await?;
+                    root.freeze_graph(graph).map_err(|_| {
+                        DataServiceError::Entity(teaql_core::EntityError::new(
+                            &root_query.entity,
+                            "identity graph was already frozen",
+                        ))
+                    })?;
+                    root
+                }
+                _ => {
+                    let traced = self
+                        .scoped_data_service_internal(root_query.entity.clone())
+                        .with_trace_context(root_query.trace_chain.clone());
+                    traced.enhance_relations_internal(&mut rows).await?;
+                    self.attach_flat_relation_graph(&root_query.entity, &mut rows)
+                        .map_err(DataServiceError::Entity)?
+                }
             };
-            let decoded = if let Some(selection) = root_query
+            let decoded = match root_query
                 .dynamic_field_selection
                 .as_ref()
                 .filter(|_| !rows.is_empty())
             {
-                self.decode_with_dynamic_fields::<T>(rows, &root, selection)
-                    .await
-            } else {
-                decode_compact_rows::<T>(rows, &root).map_err(DataServiceError::Entity)
+                Some(selection) => {
+                    self.decode_with_dynamic_fields::<T>(rows, &root, selection)
+                        .await
+                }
+                _ => decode_compact_rows::<T>(rows, &root).map_err(DataServiceError::Entity),
             };
             decoded
                 .map(SmartList::from)
@@ -2168,10 +2218,9 @@ where
         &self,
         command: &DeleteCommand,
     ) -> Result<u64, DataServiceError<E::Error>> {
-        let trace_chain = if command.trace_chain.is_empty() {
-            self.trace_context.clone()
-        } else {
-            command.trace_chain.clone()
+        let trace_chain = match command.trace_chain.is_empty() {
+            true => self.trace_context.clone(),
+            false => command.trace_chain.clone(),
         };
         self.delete_scoped_internal(command, trace_chain).await
     }
@@ -2309,12 +2358,7 @@ where
 
         let row_count = command.batch_values.len();
         for (i, values) in command.batch_values.into_iter().enumerate() {
-            // Earlier events need their own label; the last event can own it.
-            let entity = if i + 1 == row_count {
-                std::mem::take(&mut command.entity)
-            } else {
-                command.entity.clone()
-            };
+            let entity = batch_event_value(&mut command.entity, i, row_count);
             let mut event = RawAuditEvent::created(entity, values.into());
             if let Some(trace_chain) = command.trace_chains.get_mut(i) {
                 event.trace_chain = std::mem::take(trace_chain);
@@ -2347,19 +2391,18 @@ where
             Some(snapshot) => !command.values.keys().all(|k| snapshot.contains_key(k)),
             None => true,
         };
-        let fetched_old_values = if needs_fetch {
-            self.fetch_current_event_row(&command.entity, &command.id, command.trace_chain.clone())?
-                .map(Into::into)
-        } else {
-            None
+        let fetched_old_values = match needs_fetch {
+            true => self
+                .fetch_current_event_row(&command.entity, &command.id, command.trace_chain.clone())?
+                .map(Into::into),
+            false => None,
         };
 
         let affected = self.data_service.update(&command).await?;
         // Keep the provider's command intact until execution succeeds.
-        let old_values = if needs_fetch {
-            fetched_old_values
-        } else {
-            command.old_values
+        let old_values = match needs_fetch {
+            true => fetched_old_values,
+            false => command.old_values,
         };
         let updated_fields = command
             .values
@@ -2404,12 +2447,7 @@ where
 
         let row_count = command.batch_values.len();
         for (i, values) in command.batch_values.into_iter().enumerate() {
-            // Earlier events need their own label; the last event can own it.
-            let entity = if i + 1 == row_count {
-                std::mem::take(&mut command.entity)
-            } else {
-                command.entity.clone()
-            };
+            let entity = batch_event_value(&mut command.entity, i, row_count);
             let mut full_values = values;
             full_values.insert(
                 "id".to_owned(),
@@ -2425,11 +2463,7 @@ where
                 new_values.insert(field.to_owned(), value.clone());
             }
 
-            let updated_fields = if i + 1 == row_count {
-                std::mem::take(&mut command.update_fields)
-            } else {
-                command.update_fields.clone()
-            };
+            let updated_fields = batch_event_value(&mut command.update_fields, i, row_count);
             let mut event = RawAuditEvent::updated_with_old_values(
                 entity,
                 full_values.into(),

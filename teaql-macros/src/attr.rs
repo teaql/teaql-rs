@@ -51,111 +51,146 @@ pub fn parse_container_attrs(attrs: &[syn::Attribute], default_name: &str) -> Co
             continue;
         }
         let result = attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("symbol_model") {
-                attrs_out.symbol_model = Some(syn::parse_str(&parse_string_expr(
-                    &meta.value()?.parse::<Expr>()?,
-                ))?);
-            } else if meta.path.is_ident("symbol_fields") {
-                attrs_out.symbol_fields = parse_string_expr(&meta.value()?.parse::<Expr>()?)
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty())
-                    .map(str::to_owned)
-                    .collect();
-            } else if meta.path.is_ident("symbol_entity") {
-                attrs_out.symbol_entity =
-                    Some(meta.value()?.parse::<syn::LitInt>()?.base10_parse()?);
-            } else if meta.path.is_ident("indexed_layout") {
-                attrs_out.indexed_layout = true;
-            } else if meta.path.is_ident("entity") {
-                let value = meta.value()?;
-                attrs_out.entity_name = parse_string_expr(&value.parse::<Expr>()?);
-            } else if meta.path.is_ident("parent") {
-                attrs_out.joined_parent = Some(meta.value()?.parse::<syn::Path>()?);
-            } else if meta.path.is_ident("subtype") {
-                let (mut name, mut table, mut id_column) = (None, None, None);
-                meta.parse_nested_meta(|entry| {
-                    if entry.path.is_ident("name") {
-                        name = Some(parse_string_expr(&entry.value()?.parse::<Expr>()?));
-                    } else if entry.path.is_ident("table") {
-                        table = Some(parse_string_expr(&entry.value()?.parse::<Expr>()?));
-                    } else if entry.path.is_ident("id_column") {
-                        id_column = Some(parse_string_expr(&entry.value()?.parse::<Expr>()?));
-                    } else {
-                        return Err(entry.error("unknown subtype metadata"));
+            match &meta.path {
+                path if path.is_ident("symbol_model") => {
+                    attrs_out.symbol_model = Some(syn::parse_str(&parse_string_expr(
+                        &meta.value()?.parse::<Expr>()?,
+                    ))?);
+                }
+                path if path.is_ident("symbol_fields") => {
+                    attrs_out.symbol_fields = parse_string_expr(&meta.value()?.parse::<Expr>()?)
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                }
+                path if path.is_ident("symbol_entity") => {
+                    attrs_out.symbol_entity =
+                        Some(meta.value()?.parse::<syn::LitInt>()?.base10_parse()?);
+                }
+                path if path.is_ident("indexed_layout") => {
+                    attrs_out.indexed_layout = true;
+                }
+                path if path.is_ident("entity") => {
+                    let value = meta.value()?;
+                    attrs_out.entity_name = parse_string_expr(&value.parse::<Expr>()?);
+                }
+                path if path.is_ident("parent") => {
+                    attrs_out.joined_parent = Some(meta.value()?.parse::<syn::Path>()?);
+                }
+                path if path.is_ident("subtype") => {
+                    let (mut name, mut table, mut id_column) = (None, None, None);
+                    meta.parse_nested_meta(|entry| {
+                        match &entry.path {
+                            path if path.is_ident("name") => {
+                                name = Some(parse_string_expr(&entry.value()?.parse::<Expr>()?));
+                            }
+                            path if path.is_ident("table") => {
+                                table = Some(parse_string_expr(&entry.value()?.parse::<Expr>()?));
+                            }
+                            path if path.is_ident("id_column") => {
+                                id_column =
+                                    Some(parse_string_expr(&entry.value()?.parse::<Expr>()?));
+                            }
+                            _ => {
+                                return Err(entry.error("unknown subtype metadata"));
+                            }
+                        }
+                        Ok(())
+                    })?;
+                    match (name, table, id_column) {
+                        (Some(name), Some(table), Some(id_column)) => attrs_out
+                            .inheritance_children
+                            .push((name, table, id_column)),
+                        _ => return Err(meta.error("subtype requires name, table and id_column")),
                     }
-                    Ok(())
-                })?;
-                match (name, table, id_column) {
-                    (Some(name), Some(table), Some(id_column)) => attrs_out
-                        .inheritance_children
-                        .push((name, table, id_column)),
-                    _ => return Err(meta.error("subtype requires name, table and id_column")),
                 }
-            } else if meta.path.is_ident("table") {
-                let value = meta.value()?;
-                attrs_out.table_name = parse_string_expr(&value.parse::<Expr>()?);
-            } else if meta.path.is_ident("data_service") {
-                let value = meta.value()?;
-                attrs_out.data_service = Some(parse_string_expr(&value.parse::<Expr>()?));
-            } else if meta.path.is_ident("audit_mask_fields") {
-                let value = meta.value()?;
-                let fields_str = parse_string_expr(&value.parse::<Expr>()?);
-                attrs_out.audit_mask_fields_declared = true;
-                attrs_out.audit_mask_fields = fields_str
-                    .split(',')
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-            } else if meta.path.is_ident("audit_value_max_len") {
-                let value = meta.value()?;
-                let expr = value.parse::<Expr>()?;
-                if let Expr::Lit(syn::ExprLit {
-                    lit: Lit::Int(lit_int),
-                    ..
-                }) = &expr
-                {
-                    attrs_out.audit_value_max_len = lit_int.base10_parse().ok();
-                } else if let Expr::Lit(syn::ExprLit {
-                    lit: Lit::Str(lit_str),
-                    ..
-                }) = &expr
-                {
-                    attrs_out.audit_value_max_len = lit_str.value().parse().ok();
+                path if path.is_ident("table") => {
+                    let value = meta.value()?;
+                    attrs_out.table_name = parse_string_expr(&value.parse::<Expr>()?);
                 }
-            } else if meta.path.is_ident("audit_value_max_len_int") {
-                // In case it's passed as an integer literal instead of string
-                let value = meta.value()?;
-                if let Expr::Lit(syn::ExprLit {
-                    lit: Lit::Int(lit_int),
-                    ..
-                }) = value.parse::<Expr>()?
-                {
-                    attrs_out.audit_value_max_len = lit_int.base10_parse().ok();
+                path if path.is_ident("data_service") => {
+                    let value = meta.value()?;
+                    attrs_out.data_service = Some(parse_string_expr(&value.parse::<Expr>()?));
                 }
-            } else if meta.path.is_ident("reverse_relation") {
-                let mut relation = ParsedContainerRelation::default();
-                meta.parse_nested_meta(|nested| {
-                    if nested.path.is_ident("name") {
-                        relation.name = parse_string_expr(&nested.value()?.parse::<Expr>()?);
-                    } else if nested.path.is_ident("target") {
-                        relation.target = parse_string_expr(&nested.value()?.parse::<Expr>()?);
-                    } else if nested.path.is_ident("local_key") {
-                        relation.local_key =
-                            Some(parse_string_expr(&nested.value()?.parse::<Expr>()?));
-                    } else if nested.path.is_ident("foreign_key") {
-                        relation.foreign_key =
-                            Some(parse_string_expr(&nested.value()?.parse::<Expr>()?));
-                    } else if nested.path.is_ident("many") {
-                        relation.many = true;
-                    } else if nested.path.is_ident("json_type") {
-                        relation.json_type = Some(syn::parse_str(&parse_string_expr(
-                            &nested.value()?.parse::<Expr>()?,
-                        ))?);
+                path if path.is_ident("audit_mask_fields") => {
+                    let value = meta.value()?;
+                    let fields_str = parse_string_expr(&value.parse::<Expr>()?);
+                    attrs_out.audit_mask_fields_declared = true;
+                    attrs_out.audit_mask_fields = fields_str
+                        .split(',')
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                }
+                path if path.is_ident("audit_value_max_len") => {
+                    let value = meta.value()?;
+                    let expr = value.parse::<Expr>()?;
+                    match &expr {
+                        Expr::Lit(syn::ExprLit {
+                            lit: Lit::Int(lit_int),
+                            ..
+                        }) => {
+                            attrs_out.audit_value_max_len = lit_int.base10_parse().ok();
+                        }
+                        _ => {
+                            if let Expr::Lit(syn::ExprLit {
+                                lit: Lit::Str(lit_str),
+                                ..
+                            }) = &expr
+                            {
+                                attrs_out.audit_value_max_len = lit_str.value().parse().ok();
+                            }
+                        }
                     }
-                    Ok(())
-                })?;
-                attrs_out.reverse_relations.push(relation);
+                }
+                path if path.is_ident("audit_value_max_len_int") => {
+                    // In case it's passed as an integer literal instead of string
+                    let value = meta.value()?;
+                    if let Expr::Lit(syn::ExprLit {
+                        lit: Lit::Int(lit_int),
+                        ..
+                    }) = value.parse::<Expr>()?
+                    {
+                        attrs_out.audit_value_max_len = lit_int.base10_parse().ok();
+                    }
+                }
+                path if path.is_ident("reverse_relation") => {
+                    let mut relation = ParsedContainerRelation::default();
+                    meta.parse_nested_meta(|nested| {
+                        match &nested.path {
+                            path if path.is_ident("name") => {
+                                relation.name =
+                                    parse_string_expr(&nested.value()?.parse::<Expr>()?);
+                            }
+                            path if path.is_ident("target") => {
+                                relation.target =
+                                    parse_string_expr(&nested.value()?.parse::<Expr>()?);
+                            }
+                            path if path.is_ident("local_key") => {
+                                relation.local_key =
+                                    Some(parse_string_expr(&nested.value()?.parse::<Expr>()?));
+                            }
+                            path if path.is_ident("foreign_key") => {
+                                relation.foreign_key =
+                                    Some(parse_string_expr(&nested.value()?.parse::<Expr>()?));
+                            }
+                            path if path.is_ident("many") => {
+                                relation.many = true;
+                            }
+                            path if path.is_ident("json_type") => {
+                                relation.json_type = Some(syn::parse_str(&parse_string_expr(
+                                    &nested.value()?.parse::<Expr>()?,
+                                ))?);
+                            }
+                            _ => (),
+                        }
+                        Ok(())
+                    })?;
+                    attrs_out.reverse_relations.push(relation);
+                }
+                _ => (),
             }
             Ok(())
         });
@@ -170,15 +205,10 @@ pub fn parse_container_attrs(attrs: &[syn::Attribute], default_name: &str) -> Co
 fn default_table_name(entity_name: &str) -> String {
     let mut out = String::with_capacity(entity_name.len() + 5);
     for (index, ch) in entity_name.chars().enumerate() {
-        match ch.is_ascii_uppercase() {
-            true => {
-                if index > 0 {
-                    out.push('_');
-                }
-                out.push(ch.to_ascii_lowercase());
-            }
-            false => out.push(ch),
+        if index > 0 && ch.is_ascii_uppercase() {
+            out.push('_');
         }
+        out.push(ch.to_ascii_lowercase());
     }
     out.push_str("_data");
     out
@@ -220,59 +250,84 @@ pub fn parse_field_attrs(attrs: &[syn::Attribute]) -> ParsedFieldAttrs {
         }
 
         let _ = attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("id") {
-                parsed.id = true;
-            } else if meta.path.is_ident("version") {
-                parsed.version = true;
-            } else if meta.path.is_ident("integer32") {
-                parsed.integer32 = true;
-            } else if meta.path.is_ident("large_text") {
-                parsed.large_text = true;
-            } else if meta.path.is_ident("dynamic") {
-                parsed.dynamic = true;
-            } else if meta.path.is_ident("skip") {
-                parsed.skip = true;
-            } else if meta.path.is_ident("boxed_relations") {
-                parsed.boxed_relations = true;
-            } else if meta.path.is_ident("column") {
-                let value = meta.value()?;
-                parsed.column = Some(parse_string_expr(&value.parse::<Expr>()?));
-            } else if meta.path.is_ident("max_length") {
-                parsed.max_length = parse_u32_expr(&meta.value()?.parse::<Expr>()?);
-            } else if meta.path.is_ident("numeric_precision") {
-                parsed.numeric_precision = parse_u32_expr(&meta.value()?.parse::<Expr>()?);
-            } else if meta.path.is_ident("numeric_scale") {
-                parsed.numeric_scale = parse_u32_expr(&meta.value()?.parse::<Expr>()?);
-            } else if meta.path.is_ident("context_root") {
-                parsed.context_root = Some(parse_string_expr(&meta.value()?.parse::<Expr>()?));
-            } else if meta.path.is_ident("relation") {
-                let mut relation = ParsedRelation::default();
-                meta.parse_nested_meta(|nested| {
-                    if nested.path.is_ident("target") {
-                        let value = nested.value()?;
-                        relation.target = parse_string_expr(&value.parse::<Expr>()?);
-                    } else if nested.path.is_ident("local_key") {
-                        let value = nested.value()?;
-                        relation.local_key = Some(parse_string_expr(&value.parse::<Expr>()?));
-                    } else if nested.path.is_ident("foreign_key") {
-                        let value = nested.value()?;
-                        relation.foreign_key = Some(parse_string_expr(&value.parse::<Expr>()?));
-                    } else if nested.path.is_ident("many") {
-                        relation.many = quote! { .many() };
-                    } else if nested.path.is_ident("attach") {
-                        let value = nested.value()?;
-                        if !parse_bool_expr(&value.parse::<Expr>()?) {
-                            relation.attach = quote! { .detached() };
+            match &meta.path {
+                path if path.is_ident("id") => {
+                    parsed.id = true;
+                }
+                path if path.is_ident("version") => {
+                    parsed.version = true;
+                }
+                path if path.is_ident("integer32") => {
+                    parsed.integer32 = true;
+                }
+                path if path.is_ident("large_text") => {
+                    parsed.large_text = true;
+                }
+                path if path.is_ident("dynamic") => {
+                    parsed.dynamic = true;
+                }
+                path if path.is_ident("skip") => {
+                    parsed.skip = true;
+                }
+                path if path.is_ident("boxed_relations") => {
+                    parsed.boxed_relations = true;
+                }
+                path if path.is_ident("column") => {
+                    let value = meta.value()?;
+                    parsed.column = Some(parse_string_expr(&value.parse::<Expr>()?));
+                }
+                path if path.is_ident("max_length") => {
+                    parsed.max_length = parse_u32_expr(&meta.value()?.parse::<Expr>()?);
+                }
+                path if path.is_ident("numeric_precision") => {
+                    parsed.numeric_precision = parse_u32_expr(&meta.value()?.parse::<Expr>()?);
+                }
+                path if path.is_ident("numeric_scale") => {
+                    parsed.numeric_scale = parse_u32_expr(&meta.value()?.parse::<Expr>()?);
+                }
+                path if path.is_ident("context_root") => {
+                    parsed.context_root = Some(parse_string_expr(&meta.value()?.parse::<Expr>()?));
+                }
+                path if path.is_ident("relation") => {
+                    let mut relation = ParsedRelation::default();
+                    meta.parse_nested_meta(|nested| {
+                        match &nested.path {
+                            path if path.is_ident("target") => {
+                                let value = nested.value()?;
+                                relation.target = parse_string_expr(&value.parse::<Expr>()?);
+                            }
+                            path if path.is_ident("local_key") => {
+                                let value = nested.value()?;
+                                relation.local_key =
+                                    Some(parse_string_expr(&value.parse::<Expr>()?));
+                            }
+                            path if path.is_ident("foreign_key") => {
+                                let value = nested.value()?;
+                                relation.foreign_key =
+                                    Some(parse_string_expr(&value.parse::<Expr>()?));
+                            }
+                            path if path.is_ident("many") => {
+                                relation.many = quote! { .many() };
+                            }
+                            path if path.is_ident("attach") => {
+                                let value = nested.value()?;
+                                if !parse_bool_expr(&value.parse::<Expr>()?) {
+                                    relation.attach = quote! { .detached() };
+                                }
+                            }
+                            path if path.is_ident("delete_missing") => {
+                                let value = nested.value()?;
+                                if !parse_bool_expr(&value.parse::<Expr>()?) {
+                                    relation.delete_missing = quote! { .keep_missing() };
+                                }
+                            }
+                            _ => (),
                         }
-                    } else if nested.path.is_ident("delete_missing") {
-                        let value = nested.value()?;
-                        if !parse_bool_expr(&value.parse::<Expr>()?) {
-                            relation.delete_missing = quote! { .keep_missing() };
-                        }
-                    }
-                    Ok(())
-                })?;
-                parsed.relation = Some(relation);
+                        Ok(())
+                    })?;
+                    parsed.relation = Some(relation);
+                }
+                _ => (),
             }
             Ok(())
         });

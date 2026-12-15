@@ -85,10 +85,9 @@ pub(crate) fn with_check_origin<T>(
         .try_with(|origin| origin.context == std::ptr::from_ref(context) as usize)
         .unwrap_or(false);
     if scoped || !location.is_root() {
-        operation()
-    } else {
-        with_origin(context, entity, operation)
+        return operation();
     }
+    with_origin(context, entity, operation)
 }
 
 #[derive(Clone)]
@@ -112,10 +111,9 @@ impl Plan {
                 custom,
                 generic,
             } => Self::Natural {
-                selection: if *custom {
-                    selection.project(projection)
-                } else {
-                    selection.clone()
+                selection: match *custom {
+                    true => selection.project(projection),
+                    false => selection.clone(),
                 },
                 custom: *custom,
                 generic: *generic,
@@ -356,17 +354,20 @@ pub(crate) fn render(
         || (result.message.is_none()
             && resources_changed
             && previous.is_some_and(|state| !state.projected));
-    let mut prepared = if let Some(message) = explicit {
-        Prepared::Literal(project_text(message, secrets))
-    } else if fresh {
-        Prepared::Templates(if previous.is_some_and(|state| state.projected) {
-            // A changed rule cannot reopen raw resources from an earlier secret's scope.
-            Plans::fallback(rule_key(result.rule))
-        } else {
-            Plans::prepare(context, rule_key(result.rule), secrets)
-        })
-    } else {
-        previous.expect("retained state").prepared.clone()
+    let mut prepared = match explicit {
+        Some(message) => Prepared::Literal(project_text(message, secrets)),
+        _ => match fresh {
+            true => {
+                Prepared::Templates(match previous.is_some_and(|state| state.projected) {
+                    true => {
+                        // A changed rule cannot reopen raw resources from an earlier secret's scope.
+                        Plans::fallback(rule_key(result.rule))
+                    }
+                    false => Plans::prepare(context, rule_key(result.rule), secrets),
+                })
+            }
+            false => previous.expect("retained state").prepared.clone(),
+        },
     };
     let message = match prepared.clone() {
         Prepared::Literal(text) => {
@@ -403,41 +404,43 @@ pub(crate) fn render(
                     if *generic {
                         warn(warnings, CheckerMessageWarning::GenericRule);
                     }
-                    if fresh
+                    match fresh
                         && context.checker_message_renderer.as_ref().type_id()
                             != TypeId::of::<StandardCheckerMessageRenderer>()
                     {
-                        let request = CheckerMessageRequest {
-                            presentation: presentation.clone(),
-                            catalog: plans.catalog.clone(),
-                            selection: selection.clone(),
-                            safe_arguments,
-                        };
-                        match context.checker_message_renderer.render(&request) {
-                            Ok(mut output) if !output.message.trim().is_empty() => {
-                                output.message = project_text(&output.message, secrets);
-                                prepared = Prepared::Literal(output.message.clone());
-                                output
-                            }
-                            _ => {
-                                warn(warnings, CheckerMessageWarning::RenderFallback);
-                                let fallback = Plans::fallback(rule_key(result.rule));
-                                let Plan::Natural { selection, .. } =
-                                    &fallback.entries[&(context.language(), presentation.shape())]
-                                else {
-                                    unreachable!()
-                                };
-                                let output = presentation.render(
-                                    &fallback.catalog,
-                                    selection,
-                                    &BTreeMap::new(),
-                                );
-                                prepared = Prepared::Templates(fallback);
-                                output
+                        true => {
+                            let request = CheckerMessageRequest {
+                                presentation: presentation.clone(),
+                                catalog: plans.catalog.clone(),
+                                selection: selection.clone(),
+                                safe_arguments,
+                            };
+                            match context.checker_message_renderer.render(&request) {
+                                Ok(mut output) if !output.message.trim().is_empty() => {
+                                    output.message = project_text(&output.message, secrets);
+                                    prepared = Prepared::Literal(output.message.clone());
+                                    output
+                                }
+                                _ => {
+                                    warn(warnings, CheckerMessageWarning::RenderFallback);
+                                    let fallback = Plans::fallback(rule_key(result.rule));
+                                    let selection = match &fallback.entries
+                                        [&(context.language(), presentation.shape())]
+                                    {
+                                        Plan::Natural { selection, .. } => selection,
+                                        _ => unreachable!(),
+                                    };
+                                    let output = presentation.render(
+                                        &fallback.catalog,
+                                        selection,
+                                        &BTreeMap::new(),
+                                    );
+                                    prepared = Prepared::Templates(fallback);
+                                    output
+                                }
                             }
                         }
-                    } else {
-                        presentation.render(&plans.catalog, selection, &safe_arguments)
+                        false => presentation.render(&plans.catalog, selection, &safe_arguments),
                     }
                 }
             };
@@ -448,13 +451,12 @@ pub(crate) fn render(
         }
     };
     let projected = !secrets.is_empty() || previous.is_some_and(|state| state.projected);
-    let (catalog_identity, legacy_identity) = if fresh {
-        (
+    let (catalog_identity, legacy_identity) = match fresh {
+        true => (
             Arc::downgrade(&context.checker_message_catalog),
             Arc::downgrade(&context.i18n_catalog),
-        )
-    } else {
-        previous
+        ),
+        false => previous
             .map(|state| {
                 (
                     state.catalog_identity.clone(),
@@ -466,7 +468,7 @@ pub(crate) fn render(
                     Arc::downgrade(&context.checker_message_catalog),
                     Arc::downgrade(&context.i18n_catalog),
                 )
-            })
+            }),
     };
     result.presentation = Some(Arc::new(RenderedState {
         rule: result.rule,

@@ -298,6 +298,16 @@ pub(crate) fn current_mutation_governance() -> Option<MutationGovernanceSnapshot
     ACTIVE_MUTATION_GOVERNANCE.try_with(Clone::clone).ok()
 }
 
+fn approval_outcome(approved: bool) -> (MutationPolicyApprovalStatus, Vec<String>) {
+    if approved {
+        return (MutationPolicyApprovalStatus::Approved, Vec::new());
+    }
+    (
+        MutationPolicyApprovalStatus::Missing,
+        vec![MISSING_MUTATION_POLICY_APPROVAL_WARNING.to_owned()],
+    )
+}
+
 impl UserContext {
     pub fn with_mutation_policy_registry(
         mut self,
@@ -373,19 +383,12 @@ impl UserContext {
                         approval.policy == identity && !approval.approved_by.trim().is_empty()
                     })
                     .unwrap_or(false);
+                let (status, warnings) = approval_outcome(approved);
                 (
                     MutationPolicySource::Customer,
                     Some(identity),
-                    if approved {
-                        MutationPolicyApprovalStatus::Approved
-                    } else {
-                        MutationPolicyApprovalStatus::Missing
-                    },
-                    if approved {
-                        Vec::new()
-                    } else {
-                        vec![MISSING_MUTATION_POLICY_APPROVAL_WARNING.to_owned()]
-                    },
+                    status,
+                    warnings,
                 )
             }
         };
@@ -572,14 +575,11 @@ pub(crate) fn ledger_policy_plan_from(
         .into_iter()
         .filter(|key| !(new.contains(key) && deleted.contains(key)))
         .map(|key| {
-            let kind = if deleted.contains(&key) {
-                MutationOperationKind::Delete
-            } else if recovered.contains(&key) {
-                MutationOperationKind::Recover
-            } else if new.contains(&key) {
-                MutationOperationKind::Create
-            } else {
-                MutationOperationKind::Update
+            let kind = match &key {
+                key if deleted.contains(key) => MutationOperationKind::Delete,
+                key if recovered.contains(key) => MutationOperationKind::Recover,
+                key if new.contains(key) => MutationOperationKind::Create,
+                _ => MutationOperationKind::Update,
             };
             let mut changed_values = changes.changes().get(&key).cloned().unwrap_or_default();
             if let Some(dynamic) = changes

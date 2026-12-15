@@ -27,8 +27,11 @@ pub(super) fn bind(
         expression = &args[0];
         depth += 1;
     }
-    let Expr::Function { function, args } = expression else {
-        return Ok(None);
+    let (function, args) = match expression {
+        Expr::Function { function, args } => (function, args),
+        _ => {
+            return Ok(None);
+        }
     };
     let function = match function {
         F::Count => A::Count,
@@ -59,10 +62,13 @@ pub(super) fn bind(
             input_type: T::I64,
         }));
     }
-    let [operand] = args.as_slice() else {
-        return Err(invalid(
-            "aggregate projection expects exactly one scalar operand",
-        ));
+    let operand = match args.as_slice() {
+        [operand] => operand,
+        _ => {
+            return Err(invalid(
+                "aggregate projection expects exactly one scalar operand",
+            ));
+        }
     };
     let (input_type, input_field) = scalar(descriptor, operand, depth + 1)?;
     match function {

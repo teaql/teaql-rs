@@ -62,15 +62,18 @@ pub(crate) fn bind_order(query: &SelectQuery, expression: &Expr) -> Result<Expr,
                 args,
             } = expression
             {
-                let [argument] = args.as_slice() else {
-                    return Err(SqlCompileError::InvalidFunctionArguments(
-                        "IDENTITY expects exactly one argument".into(),
-                    ));
+                let argument = match args.as_slice() {
+                    [argument] => argument,
+                    _ => {
+                        return Err(SqlCompileError::InvalidFunctionArguments(
+                            "IDENTITY expects exactly one argument".into(),
+                        ));
+                    }
                 };
                 expression = argument;
-            } else {
-                return Ok(expression);
+                continue;
             }
+            return Ok(expression);
         }
         Err(SqlCompileError::InvalidFunctionArguments(
             "statistical order expression exceeds depth limit".into(),
@@ -80,19 +83,22 @@ pub(crate) fn bind_order(query: &SelectQuery, expression: &Expr) -> Result<Expr,
     // GBK is an existing ordering modifier, not permission to read another
     // source field. Preserve its real provider transform over a selected cell;
     // do not add a binary projection or substitute an identity fallback.
-    let gbk_key = if let Expr::Function {
-        function: F::Gbk,
-        args,
-    } = key
-    {
-        let [argument] = args.as_slice() else {
-            return Err(SqlCompileError::InvalidFunctionArguments(
-                "GBK expects exactly one argument".into(),
-            ));
-        };
-        Some(identity_operand(argument)?)
-    } else {
-        None
+    let gbk_key = match key {
+        Expr::Function {
+            function: F::Gbk,
+            args,
+        } => {
+            let argument = match args.as_slice() {
+                [argument] => argument,
+                _ => {
+                    return Err(SqlCompileError::InvalidFunctionArguments(
+                        "GBK expects exactly one argument".into(),
+                    ));
+                }
+            };
+            Some(identity_operand(argument)?)
+        }
+        _ => None,
     };
     let mut selected = None;
     let mut consider = |alias: &str, candidate: &Expr| -> Result<(), SqlCompileError> {
@@ -107,10 +113,9 @@ pub(crate) fn bind_order(query: &SelectQuery, expression: &Expr) -> Result<Expr,
                     "ambiguous statistical order expression".into(),
                 ));
             }
-            selected = Some(if direct {
-                candidate.clone()
-            } else {
-                Expr::gbk(candidate.clone())
+            selected = Some(match direct {
+                true => candidate.clone(),
+                false => Expr::gbk(candidate.clone()),
             });
         }
         Ok(())
@@ -182,28 +187,31 @@ pub(crate) fn bind(query: &SelectQuery, expr: &Expr) -> Result<Expr, SqlCompileE
                     "ambiguous HAVING result alias: {name}"
                 )));
             }
-            if let Some(measure) = measures.first() {
-                aggregate_expr(measure)
-            } else if let Some(projection) = projections.first() {
-                // A projection expression is already expressed in source fields,
-                // not in the namespace of its sibling result aliases.
-                projection.expr.clone()
-            } else {
-                expr.clone()
+            match measures.first() {
+                Some(measure) => aggregate_expr(measure),
+                _ => match projections.first() {
+                    Some(projection) => {
+                        // A projection expression is already expressed in source fields,
+                        // not in the namespace of its sibling result aliases.
+                        projection.expr.clone()
+                    }
+                    _ => expr.clone(),
+                },
             }
         }
         Expr::Function { function, args } => {
-            if matches!(function, F::Identity | F::Soundex | F::Gbk) {
-                Expr::function(
+            match function {
+                F::Identity | F::Soundex | F::Gbk => Expr::function(
                     *function,
                     args.iter()
                         .map(|arg| bind(query, arg))
                         .collect::<Result<Vec<_>, _>>()?,
-                )
-            } else {
-                // Never turn SUM(result_alias) into SUM(SUM(source_column)).
-                // Explicit aggregate operands bind only to source metadata.
-                expr.clone()
+                ),
+                _ => {
+                    // Never turn SUM(result_alias) into SUM(SUM(source_column)).
+                    // Explicit aggregate operands bind only to source metadata.
+                    expr.clone()
+                }
             }
         }
         Expr::Binary { left, op, right } => Expr::Binary {
@@ -262,10 +270,9 @@ pub(crate) fn aggregate_expr(aggregate: &Aggregate) -> Expr {
         A::BitOr => F::BitOr,
         A::BitXor => F::BitXor,
     };
-    let args = if aggregate.function == A::Count && aggregate.field == "*" {
-        Vec::new()
-    } else {
-        vec![Expr::column(&aggregate.field)]
+    let args = match aggregate.function == A::Count && aggregate.field == "*" {
+        true => Vec::new(),
+        false => vec![Expr::column(&aggregate.field)],
     };
     Expr::function(function, args)
 }

@@ -1056,8 +1056,9 @@ impl LoadedSnapshotCarrier {
             LoadedSnapshotStorage::Empty => return None,
             LoadedSnapshotStorage::Shared(snapshot) => snapshot.clone(),
             LoadedSnapshotStorage::Inline(_) => {
-                let LoadedSnapshotStorage::Inline(snapshot) = std::mem::take(&mut *storage) else {
-                    unreachable!("the carrier is locked during promotion")
+                let snapshot = match std::mem::take(&mut *storage) {
+                    LoadedSnapshotStorage::Inline(snapshot) => snapshot,
+                    _ => unreachable!("the carrier is locked during promotion"),
                 };
                 let shared = Arc::new(snapshot);
                 *storage = LoadedSnapshotStorage::Shared(shared.clone());
@@ -1257,8 +1258,11 @@ impl EntityRuntimeState {
     }
 
     fn read_context<R>(&self, default: R, read: impl FnOnce(&EntityMutationLedger) -> R) -> R {
-        let Some(context) = self.inner.get() else {
-            return default;
+        let context = match self.inner.get() {
+            Some(context) => context,
+            _ => {
+                return default;
+            }
         };
         let context = context.lock().unwrap_or_else(|error| error.into_inner());
         read(&context)
@@ -1325,8 +1329,11 @@ impl EntityRuntimeState {
         &self,
         source: &EntityRuntimeState,
     ) -> Result<(), LedgerCompositionError> {
-        let Some(source_context) = source.inner.get() else {
-            return Ok(());
+        let source_context = match source.inner.get() {
+            Some(source_context) => source_context,
+            _ => {
+                return Ok(());
+            }
         };
         if self
             .inner
@@ -1367,7 +1374,10 @@ impl EntityRuntimeState {
                 .chain(snapshot.new_keys.iter().map(|key| (key, key.symbols)))
                 .chain(snapshot.deleted_keys.iter().map(|key| (key, key.symbols)));
             for (key, symbols) in source_keys {
-                let Some(symbols) = symbols else { continue };
+                let symbols = match symbols {
+                    Some(symbols) => symbols,
+                    _ => continue,
+                };
                 let target_keys = target
                     .change_sets
                     .stack
@@ -1509,8 +1519,11 @@ impl EntityRuntimeState {
 
     /// Publish a completely assembled graph. It becomes immutable after this call.
     pub fn freeze_graph(&self, builder: EntityGraphBuilder) -> Result<(), EntityGraphBuilder> {
-        let Some(graph) = self.graph.strong() else {
-            return Err(builder);
+        let graph = match self.graph.strong() {
+            Some(graph) => graph,
+            _ => {
+                return Err(builder);
+            }
         };
         graph
             .set(builder.freeze())
@@ -1530,11 +1543,17 @@ impl EntityRuntimeState {
         wanted: &BTreeSet<EntityKey>,
     ) -> BTreeMap<EntityKey, crate::ObjectLocation> {
         let mut result = BTreeMap::new();
-        let Some(graph) = self.graph.frozen() else {
-            return result;
+        let graph = match self.graph.frozen() {
+            Some(graph) => graph,
+            _ => {
+                return result;
+            }
         };
-        let Some(id) = root.id.try_u64() else {
-            return result;
+        let id = match root.id.try_u64() {
+            Some(id) => id,
+            _ => {
+                return result;
+            }
         };
         if wanted.is_empty() {
             return result;
@@ -1572,8 +1591,11 @@ impl EntityRuntimeState {
             let entity = crate::canonical_id_space_entity(&entity);
             // Index only selected edges once, rather than scanning the whole
             // graph for each row. Stable shortest path ignores HashMap order.
-            let Some(edges) = by_owner.get(&(entity.as_str(), id, view)) else {
-                continue;
+            let edges = match by_owner.get(&(entity.as_str(), id, view)) {
+                Some(edges) => edges,
+                _ => {
+                    continue;
+                }
             };
             for (key, value) in edges {
                 let field = location.clone().member(&key.relation);
@@ -1667,8 +1689,11 @@ impl EntityRuntimeState {
     where
         T: Any + Send + Sync,
     {
-        let Some(graph) = self.graph.frozen() else {
-            return RelationHandle::new(LoadedRelation::NotLoaded, None);
+        let graph = match self.graph.frozen() {
+            Some(graph) => graph,
+            _ => {
+                return RelationHandle::new(LoadedRelation::NotLoaded, None);
+            }
         };
         let key = RelationListKey {
             view_id: self.json_view,
@@ -1676,8 +1701,11 @@ impl EntityRuntimeState {
             owner_id,
             relation: relation.to_owned(),
         };
-        let Some(stored) = graph.relation_lists.get(&key) else {
-            return RelationHandle::new(LoadedRelation::NotLoaded, None);
+        let stored = match graph.relation_lists.get(&key) {
+            Some(stored) => stored,
+            _ => {
+                return RelationHandle::new(LoadedRelation::NotLoaded, None);
+            }
         };
         let list = stored.downcast_ref::<SmartList<T>>().unwrap_or_else(|| {
             panic!(
@@ -1686,10 +1714,9 @@ impl EntityRuntimeState {
             )
         });
         if list.is_empty() {
-            RelationHandle::new(LoadedRelation::Empty, Some(list))
-        } else {
-            RelationHandle::new(LoadedRelation::Loaded, Some(list))
+            return RelationHandle::new(LoadedRelation::Empty, Some(list));
         }
+        RelationHandle::new(LoadedRelation::Loaded, Some(list))
     }
 
     pub fn resolve_relation_option<T>(
@@ -1723,8 +1750,11 @@ impl EntityRuntimeState {
     where
         T: Any + Send + Sync,
     {
-        let Some(graph) = self.graph.frozen() else {
-            return RelationHandle::new(LoadedRelation::NotLoaded, None);
+        let graph = match self.graph.frozen() {
+            Some(graph) => graph,
+            _ => {
+                return RelationHandle::new(LoadedRelation::NotLoaded, None);
+            }
         };
         let key = RelationListKey {
             view_id: self.json_view,
@@ -1732,8 +1762,11 @@ impl EntityRuntimeState {
             owner_id,
             relation: relation.to_owned(),
         };
-        let Some(stored) = graph.relation_lists.get(&key) else {
-            return RelationHandle::new(LoadedRelation::NotLoaded, None);
+        let stored = match graph.relation_lists.get(&key) {
+            Some(stored) => stored,
+            _ => {
+                return RelationHandle::new(LoadedRelation::NotLoaded, None);
+            }
         };
         let value = stored.downcast_ref::<Option<T>>().unwrap_or_else(|| {
             panic!(
@@ -2240,20 +2273,21 @@ impl EntityRuntimeState {
                     (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
                     _ => false,
                 };
-                let rebound = if changed_parent
+                let rebound = match changed_parent
                     || assigned_id.is_some_and(|id| token.track.entity_id != Some(id))
                 {
-                    let mut track = token.track.clone();
-                    if let Some(id) = assigned_id {
-                        track.entity_id = Some(id);
+                    true => {
+                        let mut track = token.track.clone();
+                        if let Some(id) = assigned_id {
+                            track.entity_id = Some(id);
+                        }
+                        Arc::new(Token {
+                            parent,
+                            track,
+                            node_index: token.node_index,
+                        })
                     }
-                    Arc::new(Token {
-                        parent,
-                        track,
-                        node_index: token.node_index,
-                    })
-                } else {
-                    token.clone()
+                    false => token.clone(),
                 };
                 cache.insert(pointer, rebound);
             }
@@ -2618,10 +2652,9 @@ mod composition_api_tests {
             let key = EntityKey::new_static("Child", (trial % 17 + 1) as u64);
             let other_type_key = EntityKey::new_static("OtherChild", key.id.clone());
             let target_version = (trial % 11 + 1) as i64;
-            let source_version = if trial % 3 == 0 {
-                target_version + 1
-            } else {
-                target_version
+            let source_version = match trial % 3 {
+                0 => target_version + 1,
+                _ => target_version,
             };
             target_state.set_original_version(key.clone(), target_version);
             source_state.set_original_version(key.clone(), source_version);
@@ -2655,46 +2688,49 @@ mod composition_api_tests {
             let result = TestEntity(Some(target_state.clone()))
                 .include_pending_mutations_from(&TestEntity(Some(source_state.clone())));
 
-            if source_version != target_version {
-                assert_eq!(
-                    result,
-                    Err(LedgerCompositionError::ConflictingOriginalVersion {
-                        entity: "Child".to_owned(),
-                        id: (trial % 17 + 1).to_string(),
-                        target: target_version,
-                        source: source_version,
-                    }),
-                    "seed={SEED:#x} trial={trial}"
-                );
-                assert_eq!(
-                    target_state.current_change_set(),
-                    target_before,
-                    "failed composition must not partially copy mutations; seed={SEED:#x} trial={trial}"
-                );
-                assert_eq!(
-                    target_state.get_original_version(&key),
-                    Some(target_version)
-                );
-                assert_eq!(target_state.get_original_version(&other_type_key), None);
-            } else {
-                result.unwrap();
-                for (source_key, values) in source_before.changes() {
-                    for (field, value) in values {
-                        assert_eq!(
-                            target_state.get(source_key, field),
-                            Some(value.clone()),
-                            "seed={SEED:#x} trial={trial} key={source_key:?} field={field}"
-                        );
-                    }
+            match source_version != target_version {
+                true => {
+                    assert_eq!(
+                        result,
+                        Err(LedgerCompositionError::ConflictingOriginalVersion {
+                            entity: "Child".to_owned(),
+                            id: (trial % 17 + 1).to_string(),
+                            target: target_version,
+                            source: source_version,
+                        }),
+                        "seed={SEED:#x} trial={trial}"
+                    );
+                    assert_eq!(
+                        target_state.current_change_set(),
+                        target_before,
+                        "failed composition must not partially copy mutations; seed={SEED:#x} trial={trial}"
+                    );
+                    assert_eq!(
+                        target_state.get_original_version(&key),
+                        Some(target_version)
+                    );
+                    assert_eq!(target_state.get_original_version(&other_type_key), None);
                 }
-                assert_eq!(
-                    target_state.get_original_version(&key),
-                    Some(target_version)
-                );
-                assert_eq!(
-                    target_state.get_original_version(&other_type_key),
-                    Some(source_version + 20)
-                );
+                false => {
+                    result.unwrap();
+                    for (source_key, values) in source_before.changes() {
+                        for (field, value) in values {
+                            assert_eq!(
+                                target_state.get(source_key, field),
+                                Some(value.clone()),
+                                "seed={SEED:#x} trial={trial} key={source_key:?} field={field}"
+                            );
+                        }
+                    }
+                    assert_eq!(
+                        target_state.get_original_version(&key),
+                        Some(target_version)
+                    );
+                    assert_eq!(
+                        target_state.get_original_version(&other_type_key),
+                        Some(source_version + 20)
+                    );
+                }
             }
 
             assert_eq!(

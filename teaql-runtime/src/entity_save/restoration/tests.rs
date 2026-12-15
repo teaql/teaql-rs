@@ -129,10 +129,13 @@ fn known_partial_view_is_clean_but_unknown_null_edit_is_not() {
 fn new_and_deleted_entities_have_no_restoration_shortcut() {
     for new in [true, false] {
         let (root, key, mut node) = fixture("Probe");
-        if new {
-            root.mark_as_new(key.clone());
-        } else {
-            root.mark_as_delete(key.clone());
+        match new {
+            true => {
+                root.mark_as_new(key.clone());
+            }
+            false => {
+                root.mark_as_delete(key.clone());
+            }
         }
         root.set(key.clone(), "name", "kept");
         prepare(&context(), &root, &mut node).unwrap();
@@ -160,10 +163,9 @@ fn restoration_clears_only_that_field_across_staged_frames() {
 fn canonical_fk_can_restore_without_swallowing_compatibility_alias() {
     for canonical in [true, false] {
         let (root, key, mut node) = fixture("Probe");
-        let field = if canonical {
-            "school_type"
-        } else {
-            "school_type_id"
+        let field = match canonical {
+            true => "school_type",
+            false => "school_type_id",
         };
         root.set(key.clone(), field, 1001_u64);
         node.dirty_fields = Some(BTreeSet::from([field.into()]));

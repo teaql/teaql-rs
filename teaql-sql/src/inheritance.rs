@@ -18,8 +18,11 @@ pub(crate) fn hierarchy(
             return Err(invalid("cyclic, repeated or excessively deep inheritance"));
         }
         chain.push(current);
-        let Some(parent) = &current.joined_parent else {
-            break;
+        let parent = match &current.joined_parent {
+            Some(parent) => parent,
+            _ => {
+                break;
+            }
         };
         let route =
             |node: &EntityDescriptor| node.data_service.as_deref().unwrap_or("default").to_owned();
@@ -75,10 +78,9 @@ pub(crate) fn runtime_type_projection<D: SqlDialect + ?Sized>(
         .ok_or_else(|| invalid("subtype view requires identity"))?;
     let q = |name: &str| dialect.quote_ident(name);
     let text = |name: &str| format!("'{}'", name.replace('\'', "''"));
-    let outer = if entity.joined_parent.is_some() {
-        "__teaql_inherited"
-    } else {
-        &entity.table_name
+    let outer = match &entity.joined_parent {
+        Some(_) => "__teaql_inherited",
+        None => &entity.table_name,
     };
     let mut names = std::collections::HashSet::new();
     let mut tables = std::collections::HashSet::new();
@@ -132,8 +134,11 @@ pub fn validate_inherited_storage_columns<'a>(
     entity: &EntityDescriptor,
     columns: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), SqlCompileError> {
-    let Some(parent) = &entity.joined_parent else {
-        return Ok(());
+    let parent = match &entity.joined_parent {
+        Some(parent) => parent,
+        _ => {
+            return Ok(());
+        }
     };
     for column in columns {
         if parent
@@ -174,9 +179,9 @@ pub fn physical_entity_descriptors(
                 if previous != &physical {
                     return Err(invalid("conflicting descriptors for one inheritance table"));
                 }
-            } else {
-                result.push(physical);
+                continue;
             }
+            result.push(physical);
         }
     }
     Ok(result)

@@ -204,10 +204,9 @@ impl SqlDialect for SqliteDialect {
         params: &mut teaql_sql::SqlBindings,
     ) -> Result<String, SqlCompileError> {
         let sql = self.compile_expr(entity, operand, params)?;
-        Ok(if data_type == DataType::Decimal {
-            format!("(CAST({sql} AS TEXT) COLLATE TEAQL_DECIMAL)")
-        } else {
-            sql
+        Ok(match data_type {
+            DataType::Decimal => format!("(CAST({sql} AS TEXT) COLLATE TEAQL_DECIMAL)"),
+            _ => sql,
         })
     }
 
@@ -218,10 +217,13 @@ impl SqlDialect for SqliteDialect {
         args: &[Expr],
         params: &mut teaql_sql::SqlBindings,
     ) -> Result<String, SqlCompileError> {
-        let [arg] = args else {
-            return Err(SqlCompileError::InvalidFunctionArguments(format!(
-                "{function} expects exactly one argument"
-            )));
+        let arg = match args {
+            [arg] => arg,
+            _ => {
+                return Err(SqlCompileError::InvalidFunctionArguments(format!(
+                    "{function} expects exactly one argument"
+                )));
+            }
         };
         let decimal_field = matches!(arg, Expr::Column(name) if entity
             .property_by_name(name)
@@ -240,10 +242,9 @@ impl SqlDialect for SqliteDialect {
         }
         let arg = self.compile_expr(entity, arg, params)?;
         if decimal_field && function == "SUM" {
-            Ok(format!("teaql_decimal_sum({arg})"))
-        } else {
-            Ok(format!("{function}({arg})"))
+            return Ok(format!("teaql_decimal_sum({arg})"));
         }
+        Ok(format!("{function}({arg})"))
     }
 
     fn schema_type_sql(
@@ -296,20 +297,22 @@ fn sqlite_foreign_keys_for(
     let mut foreign_keys = BTreeSet::new();
     for entity in entities {
         for relation in &entity.relations {
-            let Some(target) = entities
+            let target = match entities
                 .iter()
                 .copied()
                 .find(|candidate| candidate.name == relation.target_entity)
-            else {
-                continue;
+            {
+                Some(target) => target,
+                _ => {
+                    continue;
+                }
             };
             if entity.data_service != target.data_service {
                 continue;
             }
-            let (source, source_key, referenced, referenced_key) = if relation.many {
-                (target, &relation.foreign_key, *entity, &relation.local_key)
-            } else {
-                (*entity, &relation.local_key, target, &relation.foreign_key)
+            let (source, source_key, referenced, referenced_key) = match relation.many {
+                true => (target, &relation.foreign_key, *entity, &relation.local_key),
+                false => (*entity, &relation.local_key, target, &relation.foreign_key),
             };
             if source.name != source_entity.name {
                 continue;
@@ -489,10 +492,9 @@ impl SqliteMutationExecutor {
             .ordinary_mutations_read_only
             .load(std::sync::atomic::Ordering::Acquire)
         {
-            Err(MutationExecutorError::ReadOnlyTarget)
-        } else {
-            Ok(())
+            return Err(MutationExecutorError::ReadOnlyTarget);
         }
+        Ok(())
     }
 
     fn require_read_only_statement(
@@ -549,27 +551,32 @@ impl SqliteMutationExecutor {
         Self::ensure_id_space_table_with_connection(connection, DEFAULT_ID_SPACE_TABLE)?;
 
         for entity in entities {
-            if !Self::table_exists_with_connection(connection, &entity.table_name)? {
-                let sql = compile_sqlite_create_table(dialect, entity, entities)?;
-                connection.execute(&sql, [])?;
-            } else {
-                let existing_columns =
-                    Self::table_columns_with_connection(connection, &entity.table_name)?;
-                for property in &entity.properties {
-                    let bare_column = strip_identifier_quotes(&property.column_name).to_lowercase();
-                    if let Some((actual_type, actual_nullable)) = existing_columns.get(&bare_column)
-                    {
-                        ensure_sqlite_column_compatibility(
-                            entity,
-                            property,
-                            actual_type,
-                            *actual_nullable,
-                        )?;
-                        continue;
-                    }
-                    Self::ensure_required_column_can_be_added(connection, entity, property)?;
-                    let sql = dialect.compile_add_column(entity, property)?;
+            match !Self::table_exists_with_connection(connection, &entity.table_name)? {
+                true => {
+                    let sql = compile_sqlite_create_table(dialect, entity, entities)?;
                     connection.execute(&sql, [])?;
+                }
+                false => {
+                    let existing_columns =
+                        Self::table_columns_with_connection(connection, &entity.table_name)?;
+                    for property in &entity.properties {
+                        let bare_column =
+                            strip_identifier_quotes(&property.column_name).to_lowercase();
+                        if let Some((actual_type, actual_nullable)) =
+                            existing_columns.get(&bare_column)
+                        {
+                            ensure_sqlite_column_compatibility(
+                                entity,
+                                property,
+                                actual_type,
+                                *actual_nullable,
+                            )?;
+                            continue;
+                        }
+                        Self::ensure_required_column_can_be_added(connection, entity, property)?;
+                        let sql = dialect.compile_add_column(entity, property)?;
+                        connection.execute(&sql, [])?;
+                    }
                 }
             }
 
@@ -1101,8 +1108,11 @@ fn expr_references_decimal(entity: &EntityDescriptor, expr: &Expr) -> bool {
 
 fn sqlite_schema_column_tokens(ddl: &str) -> Vec<Vec<String>> {
     let tokens = sqlite_schema_tokens(ddl);
-    let Some(open) = tokens.iter().position(|token| token == "(") else {
-        return Vec::new();
+    let open = match tokens.iter().position(|token| token == "(") {
+        Some(open) => open,
+        _ => {
+            return Vec::new();
+        }
     };
     let mut columns = Vec::new();
     let mut column = Vec::new();
@@ -1136,19 +1146,28 @@ fn sqlite_schema_tokens(sql: &str) -> Vec<String> {
         let current = bytes[offset];
         if current.is_ascii_whitespace() {
             offset += 1;
-        } else if current == b'-' && bytes.get(offset + 1) == Some(&b'-') {
+            continue;
+        }
+        if current == b'-' && bytes.get(offset + 1) == Some(&b'-') {
             offset += 2;
             while offset < bytes.len() && bytes[offset] != b'\n' {
                 offset += 1;
             }
-        } else if current == b'/' && bytes.get(offset + 1) == Some(&b'*') {
+            continue;
+        }
+        if current == b'/' && bytes.get(offset + 1) == Some(&b'*') {
             offset += 2;
             while offset + 1 < bytes.len() && &bytes[offset..offset + 2] != b"*/" {
                 offset += 1;
             }
             offset = (offset + 2).min(bytes.len());
-        } else if matches!(current, b'\'' | b'"' | b'`' | b'[') {
-            let close = if current == b'[' { b']' } else { current };
+            continue;
+        }
+        if matches!(current, b'\'' | b'"' | b'`' | b'[') {
+            let close = match current {
+                b'[' => b']',
+                _ => current,
+            };
             let mut segment_start = offset + 1;
             offset = segment_start;
             let mut value = String::new();
@@ -1165,17 +1184,19 @@ fn sqlite_schema_tokens(sql: &str) -> Vec<String> {
                 }
                 offset += 1;
             }
-            if current == b'\'' {
-                tokens.push("<sql-string>".to_owned());
-            } else {
-                value.push_str(&sql[segment_start..offset.min(bytes.len())]);
-                tokens.push(value.to_ascii_lowercase());
+            match current {
+                b'\'' => {
+                    tokens.push("<sql-string>".to_owned());
+                }
+                _ => {
+                    value.push_str(&sql[segment_start..offset.min(bytes.len())]);
+                    tokens.push(value.to_ascii_lowercase());
+                }
             }
             offset = (offset + 1).min(bytes.len());
-        } else if current.is_ascii_alphanumeric()
-            || current == b'_'
-            || current == b'$'
-            || current >= 0x80
+            continue;
+        }
+        if current.is_ascii_alphanumeric() || current == b'_' || current == b'$' || current >= 0x80
         {
             let start = offset;
             offset += 1;
@@ -1188,20 +1209,26 @@ fn sqlite_schema_tokens(sql: &str) -> Vec<String> {
                 offset += 1;
             }
             tokens.push(sql[start..offset].to_ascii_lowercase());
-        } else {
-            tokens.push((current as char).to_string());
-            offset += 1;
+            continue;
         }
+        tokens.push((current as char).to_string());
+        offset += 1;
     }
     tokens
 }
 
 fn sqlite_declared_type_args(data_type: &str) -> Vec<u32> {
-    let Some(start) = data_type.find('(') else {
-        return Vec::new();
+    let start = match data_type.find('(') {
+        Some(start) => start,
+        _ => {
+            return Vec::new();
+        }
     };
-    let Some(end) = data_type[start + 1..].find(')') else {
-        return Vec::new();
+    let end = match data_type[start + 1..].find(')') {
+        Some(end) => end,
+        _ => {
+            return Vec::new();
+        }
     };
     data_type[start + 1..start + 1 + end]
         .split(',')
@@ -1212,30 +1239,30 @@ fn sqlite_declared_type_args(data_type: &str) -> Vec<u32> {
 fn sqlite_type_family(data_type: &str) -> String {
     let normalized = data_type.trim().to_ascii_uppercase();
     if normalized.contains("INT") {
-        "integer".to_owned()
-    } else if normalized.contains("CHAR")
-        || normalized.contains("CLOB")
-        || normalized.contains("TEXT")
-    {
-        "text".to_owned()
-    } else if normalized.contains("REAL")
-        || normalized.contains("FLOA")
-        || normalized.contains("DOUB")
-    {
-        "real".to_owned()
-    } else if normalized.contains("NUM") || normalized.contains("DEC") {
-        "numeric".to_owned()
-    } else if normalized.contains("BOOL") {
-        "boolean".to_owned()
-    } else if normalized.contains("JSON") {
-        "json".to_owned()
-    } else if normalized.contains("TIMESTAMP") || normalized.contains("DATETIME") {
-        "timestamp".to_owned()
-    } else if normalized.contains("DATE") {
-        "date".to_owned()
-    } else {
-        normalized.to_ascii_lowercase()
+        return "integer".to_owned();
     }
+    if normalized.contains("CHAR") || normalized.contains("CLOB") || normalized.contains("TEXT") {
+        return "text".to_owned();
+    }
+    if normalized.contains("REAL") || normalized.contains("FLOA") || normalized.contains("DOUB") {
+        return "real".to_owned();
+    }
+    if normalized.contains("NUM") || normalized.contains("DEC") {
+        return "numeric".to_owned();
+    }
+    if normalized.contains("BOOL") {
+        return "boolean".to_owned();
+    }
+    if normalized.contains("JSON") {
+        return "json".to_owned();
+    }
+    if normalized.contains("TIMESTAMP") || normalized.contains("DATETIME") {
+        return "timestamp".to_owned();
+    }
+    if normalized.contains("DATE") {
+        return "date".to_owned();
+    }
+    normalized.to_ascii_lowercase()
 }
 
 fn sqlite_compatible_soundex(input: Option<&str>) -> String {
@@ -1250,15 +1277,21 @@ fn sqlite_compatible_soundex(input: Option<&str>) -> String {
             _ => 0,
         }
     }
-    let Some(input) = input else {
-        return "?000".to_owned();
+    let input = match input {
+        Some(input) => input,
+        _ => {
+            return "?000".to_owned();
+        }
     };
-    let Some((first_index, first)) = input
+    let (first_index, first) = match input
         .bytes()
         .enumerate()
         .find(|(_, byte)| byte.is_ascii_alphabetic())
-    else {
-        return "?000".to_owned();
+    {
+        Some((first_index, first)) => (first_index, first),
+        _ => {
+            return "?000".to_owned();
+        }
     };
     let mut result = String::with_capacity(4);
     result.push(char::from(first.to_ascii_uppercase()));
@@ -1394,7 +1427,7 @@ impl SqliteMutationExecutor {
         let transaction_lease = self.transaction_lease.clone();
         let ordinary_mutations_read_only = self.ordinary_mutations_read_only.clone();
         Box::pin(async_stream::try_stream! {
-            let _lease = if acquire_lease { Some(transaction_lease.lock_owned().await) } else { None };
+            let _lease = match acquire_lease { true => Some(transaction_lease.lock_owned().await), false => None, };
             let params = bind_values(&query.params)?;
             let guard = connection.lock().map_err(|err| MutationExecutorError::Lock(err.to_string()))?;
             let sql = query.sql_with_comment();
@@ -1409,10 +1442,12 @@ impl SqliteMutationExecutor {
             // reserves the known block bound once instead of doubling past it.
             let mut chunk = Vec::new(); let mut index = 0;
             while let Some(row) = rows.next()? {
-                if chunk.capacity() == 0 {
-                    chunk.reserve_exact(chunk_size.min(4));
-                } else if chunk.len() == chunk.capacity() {
-                    chunk.reserve_exact(chunk_size.saturating_sub(chunk.len()));
+                match chunk.capacity() {
+                    0 => chunk.reserve_exact(chunk_size.min(4)),
+                    capacity if chunk.len() == capacity => {
+                        chunk.reserve_exact(chunk_size.saturating_sub(chunk.len()));
+                    }
+                    _ => {}
                 }
                 chunk.push(CompactRow::with_layout(layout.row_layout.clone(), decode_sqlite_values(row, &layout.columns)?));
                 if chunk.len() == chunk_size {
@@ -1523,46 +1558,51 @@ pub(crate) fn ensure_sqlite_physical_schema_for(
         // Process each entity table individually with granular events.
         for entity in &entities {
             let field_count = entity.properties.len();
-            if !SqliteMutationExecutor::table_exists_with_connection(
+            match !SqliteMutationExecutor::table_exists_with_connection(
                 &connection,
                 &entity.table_name,
             )? {
-                let sql = compile_sqlite_create_table(dialect, entity, &entities)?;
-                connection.execute(&sql, [])?;
-                let _ = context.send_event(RawAuditEvent::schema_created(
-                    &entity.name,
-                    &entity.table_name,
-                    field_count,
-                ));
-            } else {
-                let existing_columns = SqliteMutationExecutor::table_columns_with_connection(
-                    &connection,
-                    &entity.table_name,
-                )?;
-                for property in &entity.properties {
-                    let bare_column = strip_identifier_quotes(&property.column_name).to_lowercase();
-                    if let Some((actual_type, actual_nullable)) = existing_columns.get(&bare_column)
-                    {
-                        ensure_sqlite_column_compatibility(
-                            entity,
-                            property,
-                            actual_type,
-                            *actual_nullable,
-                        )?;
-                        continue;
-                    }
-                    SqliteMutationExecutor::ensure_required_column_can_be_added(
-                        &connection,
-                        entity,
-                        property,
-                    )?;
-                    let sql = dialect.compile_add_column(entity, property)?;
+                true => {
+                    let sql = compile_sqlite_create_table(dialect, entity, &entities)?;
                     connection.execute(&sql, [])?;
-                    let _ = context.send_event(RawAuditEvent::field_added(
+                    let _ = context.send_event(RawAuditEvent::schema_created(
                         &entity.name,
                         &entity.table_name,
-                        &property.column_name,
+                        field_count,
                     ));
+                }
+                false => {
+                    let existing_columns = SqliteMutationExecutor::table_columns_with_connection(
+                        &connection,
+                        &entity.table_name,
+                    )?;
+                    for property in &entity.properties {
+                        let bare_column =
+                            strip_identifier_quotes(&property.column_name).to_lowercase();
+                        if let Some((actual_type, actual_nullable)) =
+                            existing_columns.get(&bare_column)
+                        {
+                            ensure_sqlite_column_compatibility(
+                                entity,
+                                property,
+                                actual_type,
+                                *actual_nullable,
+                            )?;
+                            continue;
+                        }
+                        SqliteMutationExecutor::ensure_required_column_can_be_added(
+                            &connection,
+                            entity,
+                            property,
+                        )?;
+                        let sql = dialect.compile_add_column(entity, property)?;
+                        connection.execute(&sql, [])?;
+                        let _ = context.send_event(RawAuditEvent::field_added(
+                            &entity.name,
+                            &entity.table_name,
+                            &property.column_name,
+                        ));
+                    }
                 }
             }
 
@@ -1719,23 +1759,24 @@ impl SqliteIdSpaceGenerator {
                 let current = connection
                     .query_row(&select_sql, [entity], |row| row.get::<_, i64>(0))
                     .optional()?;
-                if let Some(current) = current {
-                    let next = current.checked_add(1).ok_or_else(|| {
+                match current {
+                    Some(current) => {
+                        let next = current.checked_add(1).ok_or_else(|| {
                         MutationExecutorError::Bind(format!(
                             "SQLite ID provider overflow for ID space {entity} in table {} on optimistic-lock attempt {attempt}",
                             self.table_name
                         ))
                     })?;
-                    if connection.execute(&update_sql, params![next, entity, current])? == 1 {
-                        return u64::try_from(next).map(Some).map_err(|_| {
+                        if connection.execute(&update_sql, params![next, entity, current])? == 1 {
+                            return u64::try_from(next).map(Some).map_err(|_| {
                             MutationExecutorError::Bind(format!(
                                 "SQLite ID provider generated id {next} for ID space {entity} in table {} that cannot be represented as u64",
                                 self.table_name
                             ))
                         });
+                        }
                     }
-                } else {
-                    match connection.execute(&insert_sql, params![entity]) {
+                    _ => match connection.execute(&insert_sql, params![entity]) {
                         Ok(1) => return Ok(Some(1)),
                         Ok(changed) => {
                             return Err(MutationExecutorError::Bind(format!(
@@ -1747,7 +1788,7 @@ impl SqliteIdSpaceGenerator {
                             if error.sqlite_error_code()
                                 == Some(rusqlite::ErrorCode::ConstraintViolation) => {}
                         Err(error) => return Err(error.into()),
-                    }
+                    },
                 }
                 Ok(None)
             })();
@@ -2036,10 +2077,13 @@ fn ensure_sqlite_declared_index_shapes(
                 |row| row.get(0),
             )
             .optional()?;
-        let Some(installed_table) = installed_table else {
-            return Err(MutationExecutorError::Bind(format!(
-                "SQLite declared index missing: table={table} index={name}"
-            )));
+        let installed_table = match installed_table {
+            Some(installed_table) => installed_table,
+            _ => {
+                return Err(MutationExecutorError::Bind(format!(
+                    "SQLite declared index missing: table={table} index={name}"
+                )));
+            }
         };
         let list_sql = format!("PRAGMA index_list({})", quote_ident(table));
         let mut list = connection.prepare(&list_sql)?;
@@ -2091,10 +2135,9 @@ fn ensure_sqlite_declared_index_shapes(
         if !installed_table.eq_ignore_ascii_case(table) || !flags_match || !keys_match {
             return Err(MutationExecutorError::Bind(format!(
                 "SQLite declared index shape mismatch: table={table} index={name}; expected={} on ({}) with ascending BINARY full-column keys; installed table={installed_table}, flags={actual_flags:?}, keys={actual_key_columns:?}; drop/rename the colliding index or migrate the table explicitly",
-                if expected_unique {
-                    "unique"
-                } else {
-                    "non-unique"
+                match expected_unique {
+                    true => "unique",
+                    false => "non-unique",
                 },
                 expected_columns.join(", ")
             )));
@@ -2198,31 +2241,38 @@ fn statement_columns(statement: &rusqlite::Statement<'_>) -> Vec<ColumnInfo> {
 }
 
 fn sqlite_decode_kind(decl_type: Option<&str>) -> SqliteDecodeKind {
-    let Some(decl_type) = decl_type else {
-        return SqliteDecodeKind::Infer;
+    let decl_type = match decl_type {
+        Some(decl_type) => decl_type,
+        _ => {
+            return SqliteDecodeKind::Infer;
+        }
     };
     let base = decl_type.split('(').next().unwrap_or(decl_type).trim();
     if base.eq_ignore_ascii_case("BOOLEAN") || base.eq_ignore_ascii_case("BOOL") {
-        SqliteDecodeKind::Bool
-    } else if base.eq_ignore_ascii_case("NUMERIC")
+        return SqliteDecodeKind::Bool;
+    }
+    if base.eq_ignore_ascii_case("NUMERIC")
         || base.eq_ignore_ascii_case("DECIMAL")
         || base.eq_ignore_ascii_case("DECIMAL_TEXT")
     {
-        SqliteDecodeKind::Decimal
-    } else if base.eq_ignore_ascii_case("JSON") {
-        SqliteDecodeKind::Json
-    } else if base.eq_ignore_ascii_case("DATE") {
-        SqliteDecodeKind::Date
-    } else if base.eq_ignore_ascii_case("TIMESTAMP") || base.eq_ignore_ascii_case("DATETIME") {
-        SqliteDecodeKind::Timestamp
-    } else if ["TEXT", "VARCHAR", "CHAR", "CLOB"]
+        return SqliteDecodeKind::Decimal;
+    }
+    if base.eq_ignore_ascii_case("JSON") {
+        return SqliteDecodeKind::Json;
+    }
+    if base.eq_ignore_ascii_case("DATE") {
+        return SqliteDecodeKind::Date;
+    }
+    if base.eq_ignore_ascii_case("TIMESTAMP") || base.eq_ignore_ascii_case("DATETIME") {
+        return SqliteDecodeKind::Timestamp;
+    }
+    if ["TEXT", "VARCHAR", "CHAR", "CLOB"]
         .iter()
         .any(|v| base.eq_ignore_ascii_case(v))
     {
-        SqliteDecodeKind::Text
-    } else {
-        SqliteDecodeKind::Infer
+        return SqliteDecodeKind::Text;
     }
+    SqliteDecodeKind::Infer
 }
 
 fn decode_sqlite_values(
@@ -2232,10 +2282,9 @@ fn decode_sqlite_values(
     let mut values = Vec::with_capacity(columns.len());
     for (index, column) in columns.iter().enumerate() {
         let value_ref = row.get_ref(index)?;
-        let value = if column.decode_kind == SqliteDecodeKind::Bool {
-            decode_sqlite_boolean(value_ref, column)?
-        } else {
-            match value_ref {
+        let value = match column.decode_kind {
+            SqliteDecodeKind::Bool => decode_sqlite_boolean(value_ref, column)?,
+            _ => match value_ref {
                 ValueRef::Null => Value::Null,
                 ValueRef::Integer(value) if column.decode_kind == SqliteDecodeKind::Timestamp => {
                     Value::Timestamp(teaql_core::time::Timestamp(value))
@@ -2250,7 +2299,7 @@ fn decode_sqlite_values(
                 }
                 ValueRef::Text(value) => decode_sqlite_text(value, column)?,
                 ValueRef::Blob(value) => Value::Binary(value.to_owned()),
-            }
+            },
         };
         values.push(value);
     }
@@ -2432,7 +2481,10 @@ fn signed_offset(sign: u8, hours: [u8; 2], minutes: [u8; 2]) -> Option<i32> {
         return None;
     }
     let seconds = hours * 3600 + minutes * 60;
-    Some(if sign == b'-' { -seconds } else { seconds })
+    Some(match sign {
+        b'-' => -seconds,
+        _ => seconds,
+    })
 }
 
 #[cfg(test)]
@@ -2473,8 +2525,9 @@ mod tests {
     #[test]
     fn finite_float_binding_preserves_legal_numbers_and_null() {
         for number in [0.0, -0.0, 1.5, -3.5, f64::MIN_POSITIVE, f64::MAX] {
-            let SqliteValue::Real(actual) = bind_sqlite_value(&Value::F64(number)).unwrap() else {
-                panic!("not a real number")
+            let actual = match bind_sqlite_value(&Value::F64(number)).unwrap() {
+                SqliteValue::Real(actual) => actual,
+                _ => panic!("not a real number"),
             };
             assert_eq!(actual.to_bits(), number.to_bits());
         }
@@ -4171,12 +4224,11 @@ mod tests {
                             view,
                         )
                         .await?;
-                        if commit {
-                            Ok(())
-                        } else {
-                            Err(RuntimeError::Transaction(
+                        match commit {
+                            true => Ok(()),
+                            false => Err(RuntimeError::Transaction(
                                 "cancel school registration".to_owned(),
-                            ))
+                            )),
                         }
                     })
                 })
@@ -4210,7 +4262,13 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(count, if commit { 2 } else { 0 });
+        assert_eq!(
+            count,
+            match commit {
+                true => 2,
+                false => 0,
+            }
+        );
     }
 
     #[test]
@@ -4927,7 +4985,10 @@ mod tests {
             for order_id in [11_u64, 12_u64, 13_u64] {
                 for index in 1_u64..=5 {
                     let id = order_id * 100 + index;
-                    let name = if index == 4 { "excluded" } else { "visible" };
+                    let name = match index {
+                        4 => "excluded",
+                        _ => "visible",
+                    };
                     let insert = SqliteDialect
                         .compile_insert(
                             &entity,

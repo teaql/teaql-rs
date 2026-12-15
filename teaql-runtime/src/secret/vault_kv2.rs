@@ -155,12 +155,13 @@ fn parse_vault_response(body: &[u8], field: &str) -> Result<SecretValue, SecretF
         .get("deletion_time")
         .and_then(|value| value.as_str())
         .ok_or(SecretFailure::Unavailable)?;
-    let mut expires_at = if deletion_time.is_empty() {
-        None
-    } else {
-        let parsed = chrono::DateTime::parse_from_rfc3339(deletion_time)
-            .map_err(|_| SecretFailure::Unavailable)?;
-        Some(SystemTime::from(parsed))
+    let mut expires_at = match deletion_time.is_empty() {
+        true => None,
+        false => {
+            let parsed = chrono::DateTime::parse_from_rfc3339(deletion_time)
+                .map_err(|_| SecretFailure::Unavailable)?;
+            Some(SystemTime::from(parsed))
+        }
     };
     let lease = document
         .get("lease_duration")

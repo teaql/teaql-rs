@@ -30,24 +30,22 @@ pub struct HumanReaderFormatter;
 impl HumanReaderFormatter {
     fn format_trace_chain(&self, trace_chain: &[TraceNode]) -> String {
         if !trace_chain.is_empty() {
-            trace_chain
+            return trace_chain
                 .iter()
                 .enumerate()
                 .map(|(level, n)| format!("{}:{:?}:{}={}", level, n.kind, n.entity_type, n.comment))
                 .collect::<Vec<_>>()
-                .join(" -> ")
-        } else {
-            Default::default()
+                .join(" -> ");
         }
+        Default::default()
     }
 
     fn format_audit_log_internal(&self, event: &RawAuditEvent, include_values: bool) -> String {
         let ts = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S%.3f");
         let trace_str = self.format_trace_chain(&event.trace_chain);
-        let trace_display = if !trace_str.is_empty() {
-            format!(" (Trace: {})", trace_str)
-        } else {
-            Default::default()
+        let trace_display = match !trace_str.is_empty() {
+            true => format!(" (Trace: {})", trace_str),
+            false => Default::default(),
         };
 
         let field_changes = event
@@ -61,18 +59,15 @@ impl HumanReaderFormatter {
                         .as_ref()
                         .map(|value| format!("{:?}", value))
                         .unwrap_or_else(|| "null".to_owned());
-                    format!("{}: {}", change.field, value)
-                } else {
-                    change.field.clone()
+                    return format!("{}: {}", change.field, value);
                 }
+                change.field.clone()
             })
             .collect::<Vec<_>>();
-        let fields_part = if field_changes.is_empty() {
-            String::new()
-        } else if include_values {
-            format!(" {{{}}}", field_changes.join(", "))
-        } else {
-            format!(" fields=[{}]", field_changes.join(", "))
+        let fields_part = match (field_changes.is_empty(), include_values) {
+            (true, _) => String::new(),
+            (false, true) => format!(" {{{}}}", field_changes.join(", ")),
+            _ => format!(" fields=[{}]", field_changes.join(", ")),
         };
 
         format!(
@@ -91,10 +86,9 @@ impl LogFormatter for HumanReaderFormatter {
     fn format_sql_log(&self, trace_chain: &[TraceNode], entry: &SqlLogEntry) -> String {
         let ts = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S%.3f");
         let trace_str = self.format_trace_chain(trace_chain);
-        let trace_display = if !trace_str.is_empty() {
-            format!(" - [{}]", trace_str)
-        } else {
-            Default::default()
+        let trace_display = match !trace_str.is_empty() {
+            true => format!(" - [{}]", trace_str),
+            false => Default::default(),
         };
 
         let elapsed_us = (entry.elapsed.as_secs_f64() * 1_000_000.0).round() as u64;
@@ -129,10 +123,11 @@ impl LogFormatter for HumanReaderFormatter {
             entry.result_summary,
             intent,
             tree,
-            if entry.debug_sql.is_empty() {
-                "[SQL omitted: missing safe projection; NOT REPLAYABLE]"
-            } else {
-                &entry.debug_sql
+            match entry.debug_sql.is_empty() {
+                true => {
+                    "[SQL omitted: missing safe projection; NOT REPLAYABLE]"
+                }
+                false => &entry.debug_sql,
             }
         )
     }
@@ -151,20 +146,20 @@ pub struct DebugReaderFormatter;
 
 impl DebugReaderFormatter {
     fn format_trace_chain(&self, trace_chain: &[TraceNode]) -> String {
-        match trace_chain.is_empty() {
-            true => "(Trace: None)".to_string(),
-            false => format!(
-                "(Trace: {})",
-                trace_chain
-                    .iter()
-                    .enumerate()
-                    .map(|(level, n)| {
-                        format!("{}:{:?}:{}={}", level, n.kind, n.entity_type, n.comment)
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" -> ")
-            ),
+        if trace_chain.is_empty() {
+            return "(Trace: None)".to_string();
         }
+        format!(
+            "(Trace: {})",
+            trace_chain
+                .iter()
+                .enumerate()
+                .map(|(level, n)| {
+                    format!("{}:{:?}:{}={}", level, n.kind, n.entity_type, n.comment)
+                })
+                .collect::<Vec<_>>()
+                .join(" -> ")
+        )
     }
 }
 
@@ -441,8 +436,11 @@ impl LogManager {
         {
             return;
         }
-        let Some(endpoint) = Self::get_sql_debug_endpoint() else {
-            return;
+        let endpoint = match Self::get_sql_debug_endpoint() {
+            Some(endpoint) => endpoint,
+            _ => {
+                return;
+            }
         };
         let content = LogFormatterFactory::get_formatter().format_sql_log(trace_chain, entry);
         // If a diagnostic statement exceeds the bound, its partial rendering
@@ -480,8 +478,11 @@ impl LogManager {
         {
             return;
         }
-        let Some(endpoint) = Self::get_audit_debug_endpoint() else {
-            return;
+        let endpoint = match Self::get_audit_debug_endpoint() {
+            Some(endpoint) => endpoint,
+            _ => {
+                return;
+            }
         };
         let projected = crate::log_privacy::audit_event(event, true);
         let content = LogFormatterFactory::get_formatter().format_sensitive_audit_log(&projected);

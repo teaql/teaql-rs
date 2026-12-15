@@ -47,10 +47,9 @@ impl ConsulCloud {
     fn base_url(&self) -> String {
         let address = self.config.server_addr.trim_end_matches('/');
         if address.starts_with("http://") || address.starts_with("https://") {
-            address.to_owned()
-        } else {
-            format!("http://{address}")
+            return address.to_owned();
         }
+        format!("http://{address}")
     }
 }
 

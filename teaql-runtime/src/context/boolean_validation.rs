@@ -12,12 +12,15 @@ impl UserContext {
         location: &ObjectLocation,
         results: &mut CheckResults,
     ) {
-        let Some(descriptor) = self
+        let descriptor = match self
             .metadata
             .as_ref()
             .and_then(|metadata| metadata.entity(entity))
-        else {
-            return;
+        {
+            Some(descriptor) => descriptor,
+            _ => {
+                return;
+            }
         };
         for property in &descriptor.properties {
             if property.data_type != DataType::Bool {
@@ -26,11 +29,14 @@ impl UserContext {
             let canonical =
                 crate::ledger_keys::canonical_field_from_storage(descriptor, &property.name)
                     .unwrap_or_else(|_| property.name.clone());
-            let Some(value) = values
+            let value = match values
                 .get(&canonical)
                 .or_else(|| values.get(&property.name))
-            else {
-                continue;
+            {
+                Some(value) => value,
+                _ => {
+                    continue;
+                }
             };
             // Preserve absence/null handling; this check must not synthesize
             // false for null, nor mark an unselected field as loaded.
@@ -75,8 +81,9 @@ mod tests {
                 &ObjectLocation::root().member("child"),
             )
             .expect_err("sparse final CREATE must not bypass typed Boolean admission");
-        let RuntimeError::Check(results) = error else {
-            panic!("expected structured Boolean diagnostic")
+        let results = match error {
+            RuntimeError::Check(results) => results,
+            _ => panic!("expected structured Boolean diagnostic"),
         };
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].rule, CheckRule::InvalidType);

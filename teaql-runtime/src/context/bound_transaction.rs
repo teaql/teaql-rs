@@ -118,10 +118,9 @@ where
     }
     fn finish(self: Box<Self>, commit: bool) -> Operation<'static, Result<(), RuntimeError>> {
         Box::pin(async move {
-            let result = if commit {
-                (*self).commit().await
-            } else {
-                (*self).rollback().await
+            let result = match commit {
+                true => (*self).commit().await,
+                false => (*self).rollback().await,
             };
             result.map_err(|_| RuntimeError::TransactionOutcomeUnknown)
         })

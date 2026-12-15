@@ -7,10 +7,9 @@ pub(crate) fn field(entity: &EntityDescriptor, name: &str) -> Result<(), SqlComp
         .property_by_name(name)
         .is_some_and(|property| matches!(property.data_type, DataType::I64 | DataType::U64))
     {
-        Ok(())
-    } else {
-        Err(invalid("bitwise aggregate requires an integer field"))
+        return Ok(());
     }
+    Err(invalid("bitwise aggregate requires an integer field"))
 }
 
 /// True means the operand is a scalar parameter. SELF does not change its type.
@@ -24,8 +23,11 @@ pub(crate) fn expression(
                 function: ExprFunction::Identity,
                 args,
             } => {
-                let [argument] = args.as_slice() else {
-                    return Err(invalid("bitwise SELF expects one operand"));
+                let argument = match args.as_slice() {
+                    [argument] => argument,
+                    _ => {
+                        return Err(invalid("bitwise SELF expects one operand"));
+                    }
                 };
                 operand = argument;
             }
@@ -78,15 +80,18 @@ mod tests {
                 }
                 let original = operand.clone();
                 let result = expression(&entity, &operand);
-                if matches!(data_type, DataType::I64 | DataType::U64) {
-                    assert!(!result.unwrap());
-                } else {
-                    assert!(
-                        result
-                            .unwrap_err()
-                            .to_string()
-                            .contains("requires an integer field")
-                    );
+                match data_type {
+                    DataType::I64 | DataType::U64 => {
+                        assert!(!result.unwrap());
+                    }
+                    _ => {
+                        assert!(
+                            result
+                                .unwrap_err()
+                                .to_string()
+                                .contains("requires an integer field")
+                        );
+                    }
                 }
                 assert_eq!(operand, original);
             }

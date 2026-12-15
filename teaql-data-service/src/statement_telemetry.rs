@@ -103,10 +103,9 @@ mod tests {
             assert_eq!(identity().as_deref(), Some("inner"));
             if !suspended {
                 suspended = true;
-                Poll::Pending
-            } else {
-                Poll::Ready(7)
+                return Poll::Pending;
             }
+            Poll::Ready(7)
         });
         let work = with_sql_statement_telemetry(Arc::new(Factory("outer")), async {
             assert_eq!(identity().as_deref(), Some("outer"));

@@ -115,10 +115,9 @@ pub(crate) fn provider(
 }
 fn bounded(text: &str, limits: SnapshotLimits) -> Result<(), CommittedEventError> {
     if text.len() > limits.max_payload_bytes {
-        Err(invalid("snapshot byte budget exceeded"))
-    } else {
-        Ok(())
+        return Err(invalid("snapshot byte budget exceeded"));
     }
+    Ok(())
 }
 pub(crate) async fn finish<T>(
     transaction: SqliteTransaction,
@@ -441,43 +440,51 @@ fn encode(
     property: &PropertyDescriptor,
     value: &SqliteValue,
 ) -> Result<JsonValue, CommittedEventError> {
-    let wire = if *value == SqliteValue::Null {
-        JsonValue::Null
-    } else if let Some(relation) = entity
-        .relations
-        .iter()
-        .find(|r| !r.many && r.local_key == property.name)
-    {
-        if let SqliteValue::Integer(id) = value {
-            json!({"entity_type":relation.target_entity,"entity_id":id.to_string()})
-        } else {
-            return Err(invalid("source reference is not an integer"));
-        }
-    } else {
-        match (property.data_type, value) {
-            (DataType::Bool, SqliteValue::Integer(value)) if *value == 0 || *value == 1 => {
-                json!(*value == 1)
-            }
-            (DataType::I64 | DataType::U64 | DataType::Timestamp, SqliteValue::Integer(value)) => {
-                json!(value.to_string())
-            }
-            (DataType::F64, SqliteValue::Real(value)) if value.is_finite() => json!(value),
-            (DataType::Decimal, SqliteValue::Integer(value)) => json!(value.to_string()),
-            (
-                DataType::Decimal | DataType::Text | DataType::LargeText | DataType::Date,
-                SqliteValue::Text(value),
-            ) => json!(value),
-            (DataType::Json, SqliteValue::Text(value)) => {
-                let json = strict_json(value)?;
-                // The v1 wire uses null for SQL NULL. A stored JSON-text null is
-                // distinct and has no lossless representation in this version.
-                if json.is_null() {
-                    return Err(invalid("JSON text null cannot be represented losslessly"));
+    let wire = match *value {
+        SqliteValue::Null => JsonValue::Null,
+        _ => match entity
+            .relations
+            .iter()
+            .find(|r| !r.many && r.local_key == property.name)
+        {
+            Some(relation) => match value {
+                SqliteValue::Integer(id) => {
+                    json!({"entity_type":relation.target_entity,"entity_id":id.to_string()})
                 }
-                json
+                _ => {
+                    return Err(invalid("source reference is not an integer"));
+                }
+            },
+            _ => {
+                match (property.data_type, value) {
+                    (DataType::Bool, SqliteValue::Integer(value)) if *value == 0 || *value == 1 => {
+                        json!(*value == 1)
+                    }
+                    (
+                        DataType::I64 | DataType::U64 | DataType::Timestamp,
+                        SqliteValue::Integer(value),
+                    ) => {
+                        json!(value.to_string())
+                    }
+                    (DataType::F64, SqliteValue::Real(value)) if value.is_finite() => json!(value),
+                    (DataType::Decimal, SqliteValue::Integer(value)) => json!(value.to_string()),
+                    (
+                        DataType::Decimal | DataType::Text | DataType::LargeText | DataType::Date,
+                        SqliteValue::Text(value),
+                    ) => json!(value),
+                    (DataType::Json, SqliteValue::Text(value)) => {
+                        let json = strict_json(value)?;
+                        // The v1 wire uses null for SQL NULL. A stored JSON-text null is
+                        // distinct and has no lossless representation in this version.
+                        if json.is_null() {
+                            return Err(invalid("JSON text null cannot be represented losslessly"));
+                        }
+                        json
+                    }
+                    _ => return Err(invalid("source storage cannot be represented losslessly")),
+                }
             }
-            _ => return Err(invalid("source storage cannot be represented losslessly")),
-        }
+        },
     };
     let decoded = decode_model_value(context, entity, property, &wire)?;
     let field = ModelField {
@@ -485,14 +492,12 @@ fn encode(
         data_type: property.data_type,
         value: decoded,
     };
-    let same = if property.data_type == DataType::Json && *value != SqliteValue::Null {
-        if let SqliteValue::Text(text) = value {
-            strict_json(text)? == wire
-        } else {
-            false
-        }
-    } else {
-        same_committed_value(&field, value)
+    let same = match property.data_type == DataType::Json && *value != SqliteValue::Null {
+        true => match value {
+            SqliteValue::Text(text) => strict_json(text)? == wire,
+            _ => false,
+        },
+        false => same_committed_value(&field, value),
     };
     if !same {
         return Err(invalid("source field cannot be represented losslessly"));

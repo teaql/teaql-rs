@@ -42,8 +42,11 @@ impl<'a> StatementDiagnostic<'a> {
     pub(crate) async fn run<F: std::future::Future>(&self, future: F) -> F::Output {
         let mut future = std::pin::pin!(future);
         std::future::poll_fn(|task| {
-            let Some(scope) = &self.scope else {
-                return future.as_mut().poll(task);
+            let scope = match &self.scope {
+                Some(scope) => scope,
+                _ => {
+                    return future.as_mut().poll(task);
+                }
             };
             let mut result = None;
             let mut invoked = false;
@@ -97,10 +100,9 @@ impl<'a> StatementDiagnostic<'a> {
 
 impl Drop for StatementDiagnostic<'_> {
     fn drop(&mut self) {
-        self.notify(if std::thread::panicking() {
-            SqlExecutionOutcome::Failure
-        } else {
-            SqlExecutionOutcome::Cancelled
+        self.notify(match std::thread::panicking() {
+            true => SqlExecutionOutcome::Failure,
+            false => SqlExecutionOutcome::Cancelled,
         });
     }
 }

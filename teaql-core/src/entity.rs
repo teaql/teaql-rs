@@ -60,8 +60,11 @@ impl EntityJsonTraversal {
         index: Option<usize>,
         child: &T,
     ) -> Option<BTreeMap<String, Value>> {
-        let Some(state) = &mut self.lifecycle else {
-            return child.borrowed_json_values(self);
+        let state = match &mut self.lifecycle {
+            Some(state) => state,
+            _ => {
+                return child.borrowed_json_values(self);
+            }
         };
         let mut location = state.location.clone().member(name);
         if let Some(index) = index {
@@ -94,10 +97,14 @@ impl EntityJsonTraversal {
         self.visited = self.visited.saturating_add(1);
         let cycle = self.path.contains(&(entity, address));
         if let Some((depth, nodes)) = self.strict_limits {
-            if self.path.len() >= depth || self.visited > nodes {
-                self.failure = Some(EntityJsonTraversalError::Limit);
-            } else if cycle {
-                self.failure = Some(EntityJsonTraversalError::Cycle);
+            match (self.path.len() >= depth || self.visited > nodes, cycle) {
+                (true, _) => {
+                    self.failure = Some(EntityJsonTraversalError::Limit);
+                }
+                (false, true) => {
+                    self.failure = Some(EntityJsonTraversalError::Cycle);
+                }
+                _ => (),
             }
         }
         let expand = self.path.len() < 128 && !cycle && self.failure.is_none();

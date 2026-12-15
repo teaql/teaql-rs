@@ -91,8 +91,9 @@ async fn batch_update_keeps_provider_inputs_and_all_audit_snapshots() {
     );
     let commands = provider.commands.lock().unwrap();
     for (i, command) in commands.iter().enumerate() {
-        let MutationCommand::Update(command) = command else {
-            panic!("expected update")
+        let command = match command {
+            MutationCommand::Update(command) => command,
+            _ => panic!("expected update"),
         };
         assert_eq!(command.id, original.batch_ids[i]);
         assert_eq!(command.values, original.batch_values[i]);
@@ -135,11 +136,7 @@ async fn batch_update_keeps_provider_inputs_and_all_audit_snapshots() {
         assert_eq!(event.changes.len(), 1);
         assert_eq!(
             event.changes[0].old_value,
-            if i == 0 {
-                Some(Value::from("old-0"))
-            } else {
-                None
-            }
+            (i == 0).then(|| Value::from("old-0"))
         );
         assert_eq!(
             event.changes[0].new_value,
@@ -147,7 +144,7 @@ async fn batch_update_keeps_provider_inputs_and_all_audit_snapshots() {
         );
         assert_eq!(
             event.new_values.as_ref().unwrap().get("version"),
-            if i == 0 { Some(&Value::I64(8)) } else { None }
+            (i == 0).then_some(&Value::I64(8))
         );
     }
     assert_eq!(
@@ -232,10 +229,9 @@ async fn inserts_and_single_updates_keep_owned_trace_and_old_values() {
         let mut update = UpdateCommand::new("Fixture", Value::from("text-id"));
         update.values = values("new").into();
         update.expected_version = Some(4);
-        update.old_values = Some(if complete {
-            values("old").into()
-        } else {
-            Default::default()
+        update.old_values = Some(match complete {
+            true => values("old").into(),
+            false => Default::default(),
         });
         let old = update.old_values.clone();
         service
@@ -243,8 +239,9 @@ async fn inserts_and_single_updates_keep_owned_trace_and_old_values() {
             .await
             .unwrap();
         let commands = provider.commands.lock().unwrap();
-        let MutationCommand::Update(command) = commands.last().unwrap() else {
-            panic!("update")
+        let command = match commands.last().unwrap() {
+            MutationCommand::Update(command) => command,
+            _ => panic!("update"),
         };
         assert_eq!(
             command.old_values, old,

@@ -70,10 +70,9 @@ impl SqlLogOptions {
 
     pub fn enabled_for(self, operation: SqlLogOperation) -> bool {
         if operation.is_select() {
-            self.select
-        } else {
-            self.mutation
+            return self.select;
         }
+        self.mutation
     }
 }
 
@@ -236,11 +235,10 @@ impl UserContext {
                 context
             },
             operation,
-            comment: if metadata.sql_log.request_trace_chain.is_empty() {
-                trace_value(&metadata.trace_chain, teaql_core::TraceKind::Comment)
-                    .or_else(|| metadata.comment.clone())
-            } else {
-                metadata.comment.clone()
+            comment: match metadata.sql_log.request_trace_chain.as_slice() {
+                [] => trace_value(&metadata.trace_chain, teaql_core::TraceKind::Comment)
+                    .or_else(|| metadata.comment.clone()),
+                _ => metadata.comment.clone(),
             },
             purpose: trace_value(&metadata.trace_chain, teaql_core::TraceKind::Purpose),
             audit_reason: {
@@ -249,10 +247,9 @@ impl UserContext {
                 // intent in metadata.comment. A descendant's local reason is
                 // lineage, not a replacement for that root. Standalone legacy
                 // metadata without owned intent keeps its canonical fold.
-                if operation != SqlLogOperation::Select || local.is_some() {
-                    metadata.comment.clone().or(local)
-                } else {
-                    None
+                match (operation, local) {
+                    (SqlLogOperation::Select, None) => None,
+                    (_, reason) => metadata.comment.clone().or(reason),
                 }
             },
             trace_path: trace_path.clone(),
@@ -302,10 +299,9 @@ impl UserContext {
             entries.push(UnifiedLogEntry {
                 timestamp,
                 user_identifier: self.user_identifier.clone(),
-                trace_chain: if safe_entry.trace_chain.is_empty() {
-                    trace_path.clone()
-                } else {
-                    safe_entry.trace_chain.clone()
+                trace_chain: match safe_entry.trace_chain.as_slice() {
+                    [] => trace_path.clone(),
+                    chain => chain.to_vec(),
                 },
                 payload: LogPayload::Sql(safe_entry.clone()),
             });
@@ -353,20 +349,17 @@ fn canonical_sql_trace_path(
         .find(|node| !node.entity_type.trim().is_empty())
         .map(|node| node.entity_type.clone())
         .unwrap_or_else(|| "unknown".to_owned());
-    let statement_entity = if operation.is_select() {
-        operation_entity.clone()
-    } else {
-        source
-            .iter()
-            .rev()
-            .find(|node| node.kind == TraceKind::Entity && !node.entity_type.trim().is_empty())
-            .map(|node| node.entity_type.clone())
-            .unwrap_or_else(|| operation_entity.clone())
-    };
-    let family = if operation.is_select() {
-        "query"
-    } else {
-        "mutation"
+    let (family, kind, statement_entity) = match operation {
+        SqlLogOperation::Select => ("query", TraceKind::Request, operation_entity.clone()),
+        _ => {
+            let entity = source
+                .iter()
+                .rev()
+                .find(|node| node.kind == TraceKind::Entity && !node.entity_type.trim().is_empty())
+                .map(|node| node.entity_type.clone())
+                .unwrap_or_else(|| operation_entity.clone());
+            ("mutation", TraceKind::Entity, entity)
+        }
     };
     let statement = match operation {
         SqlLogOperation::Select => "select",
@@ -381,16 +374,7 @@ fn canonical_sql_trace_path(
         None,
         family,
     )];
-    path.push(TraceNode::typed(
-        if operation.is_select() {
-            TraceKind::Request
-        } else {
-            TraceKind::Entity
-        },
-        statement_entity,
-        None,
-        "",
-    ));
+    path.push(TraceNode::typed(kind, statement_entity, None, ""));
     path.extend(
         source
             .iter()
@@ -399,10 +383,9 @@ fn canonical_sql_trace_path(
     );
     path.push(TraceNode::typed(
         TraceKind::Provider,
-        if backend.trim().is_empty() {
-            "unknown"
-        } else {
-            backend
+        match backend.trim() {
+            "" => "unknown",
+            _ => backend,
         },
         None,
         "",

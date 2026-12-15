@@ -375,7 +375,10 @@ impl MetricsCollector for NacosCloud {
             Metric::gauge(
                 "teaql_nacos_connected",
                 "Whether the Nacos gRPC connection is alive (1=connected, 0=disconnected)",
-                if is_connected { 1.0 } else { 0.0 },
+                match is_connected {
+                    true => 1.0,
+                    false => 0.0,
+                },
             )
             .with_label("server", &self.nacos_config.server_addr),
         ]

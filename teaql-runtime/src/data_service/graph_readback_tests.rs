@@ -42,13 +42,12 @@ impl ReadbackExecutor {
             if let Some(observer) = observer {
                 observer(metadata);
             }
-            Err(std::io::Error::other("simulated readback failure"))
-        } else {
-            Ok(QueryResult {
-                rows: self.rows.clone(),
-                metadata,
-            })
+            return Err(std::io::Error::other("simulated readback failure"));
         }
+        Ok(QueryResult {
+            rows: self.rows.clone(),
+            metadata,
+        })
     }
 }
 
@@ -164,9 +163,9 @@ async fn authoritative_readback_distinguishes_missing_columns_from_loaded_null()
                     .to_string()
                     .contains(&format!("missing mapped field Fixture.{field}"))
             );
-        } else {
-            let row = result.unwrap().unwrap();
-            assert_eq!(row.get("note"), Some(&Value::Null));
+            continue;
         }
+        let row = result.unwrap().unwrap();
+        assert_eq!(row.get("note"), Some(&Value::Null));
     }
 }

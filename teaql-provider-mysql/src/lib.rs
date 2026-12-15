@@ -34,20 +34,22 @@ fn mysql_foreign_key_specs(
     let mut specs = BTreeSet::new();
     for entity in entities {
         for relation in &entity.relations {
-            let Some(target) = entities
+            let target = match entities
                 .iter()
                 .copied()
                 .find(|candidate| candidate.name == relation.target_entity)
-            else {
-                continue;
+            {
+                Some(target) => target,
+                _ => {
+                    continue;
+                }
             };
             if entity.data_service != target.data_service {
                 continue;
             }
-            let (source, source_key, referenced, referenced_key) = if relation.many {
-                (target, &relation.foreign_key, *entity, &relation.local_key)
-            } else {
-                (*entity, &relation.local_key, target, &relation.foreign_key)
+            let (source, source_key, referenced, referenced_key) = match relation.many {
+                true => (target, &relation.foreign_key, *entity, &relation.local_key),
+                false => (*entity, &relation.local_key, target, &relation.foreign_key),
             };
             let source_property = source.property_by_name(source_key).ok_or_else(|| {
                 MutationExecutorError::Bind(format!(
@@ -135,10 +137,9 @@ impl SqlDialect for MysqlDialect {
                     .join(", ");
                 format!(
                     "{} {} ON {} ({columns})",
-                    if spec.unique {
-                        "CREATE UNIQUE INDEX"
-                    } else {
-                        "CREATE INDEX"
+                    match spec.unique {
+                        true => "CREATE UNIQUE INDEX",
+                        false => "CREATE INDEX",
                     },
                     self.quote_ident(&spec.name),
                     self.quote_ident(&spec.table),
@@ -271,21 +272,25 @@ impl MysqlMutationExecutor {
         conn.exec_drop(&id_space_sql, ()).await?;
 
         for entity in entities {
-            if !Self::table_exists_with_connection(conn, &entity.table_name).await? {
-                let sql = dialect.compile_create_table(entity)?;
-                conn.exec_drop(&sql, ()).await?;
-            } else {
-                let existing_columns =
-                    Self::table_columns_with_connection(conn, &entity.table_name).await?;
-                for property in &entity.properties {
-                    let bare_column = strip_identifier_quotes(&property.column_name).to_lowercase();
-                    if let Some(actual) = existing_columns.get(&bare_column) {
-                        ensure_mysql_column_compatibility(entity, property, actual)?;
-                        continue;
-                    }
-                    Self::ensure_required_column_can_be_added(conn, entity, property).await?;
-                    let sql = dialect.compile_add_column(entity, property)?;
+            match !Self::table_exists_with_connection(conn, &entity.table_name).await? {
+                true => {
+                    let sql = dialect.compile_create_table(entity)?;
                     conn.exec_drop(&sql, ()).await?;
+                }
+                false => {
+                    let existing_columns =
+                        Self::table_columns_with_connection(conn, &entity.table_name).await?;
+                    for property in &entity.properties {
+                        let bare_column =
+                            strip_identifier_quotes(&property.column_name).to_lowercase();
+                        if let Some(actual) = existing_columns.get(&bare_column) {
+                            ensure_mysql_column_compatibility(entity, property, actual)?;
+                            continue;
+                        }
+                        Self::ensure_required_column_can_be_added(conn, entity, property).await?;
+                        let sql = dialect.compile_add_column(entity, property)?;
+                        conn.exec_drop(&sql, ()).await?;
+                    }
                 }
             }
 
@@ -338,9 +343,9 @@ impl MysqlMutationExecutor {
                 let bare_column = strip_identifier_quotes(&property.column_name).to_lowercase();
                 if let Some(actual) = existing_columns.get(&bare_column) {
                     ensure_mysql_column_compatibility(entity, property, actual)?;
-                } else {
-                    Self::ensure_required_column_can_be_added(conn, entity, property).await?;
+                    continue;
                 }
+                Self::ensure_required_column_can_be_added(conn, entity, property).await?;
             }
             ensure_mysql_declared_index_shapes(conn, entity, true).await?;
         }
@@ -385,31 +390,29 @@ impl MysqlMutationExecutor {
             return Ok(());
         }
         let target_exists = Self::table_exists_with_connection(conn, referenced_table).await?;
-        let target_has_column = if target_exists {
-            Self::table_columns_with_connection(conn, referenced_table)
+        let target_has_column = target_exists
+            && Self::table_columns_with_connection(conn, referenced_table)
                 .await?
-                .contains_key(&strip_identifier_quotes(referenced_column).to_lowercase())
-        } else {
-            false
-        };
+                .contains_key(&strip_identifier_quotes(referenced_column).to_lowercase());
         let source = mysql_quote_ident(source_table);
         let source_key = mysql_quote_ident(source_column);
-        let sql = if target_has_column {
-            let target = mysql_quote_ident(referenced_table);
-            let target_key = mysql_quote_ident(referenced_column);
-            format!(
-                "SELECT EXISTS(
+        let sql = match target_has_column {
+            true => {
+                let target = mysql_quote_ident(referenced_table);
+                let target_key = mysql_quote_ident(referenced_column);
+                format!(
+                    "SELECT EXISTS(
                    SELECT 1 FROM {source} teaql_source
                    LEFT JOIN {target} teaql_target
                      ON teaql_source.{source_key} = teaql_target.{target_key}
                   WHERE teaql_source.{source_key} IS NOT NULL
                     AND teaql_target.{target_key} IS NULL LIMIT 1)"
-            )
-        } else {
-            format!(
+                )
+            }
+            false => format!(
                 "SELECT EXISTS(SELECT 1 FROM {source}
                   WHERE {source_key} IS NOT NULL LIMIT 1)"
-            )
+            ),
         };
         let has_orphans: Option<bool> = conn.query_first(sql).await?;
         if has_orphans.unwrap_or(false) {
@@ -824,10 +827,13 @@ impl MysqlTransactionExecutor {
 
     pub async fn commit(&self) -> Result<(), MutationExecutorError> {
         let conn_opt = self.conn.lock().await.take();
-        let Some(mut conn) = conn_opt else {
-            return Err(MutationExecutorError::Bind(
-                "mysql transaction is closed".to_owned(),
-            ));
+        let mut conn = match conn_opt {
+            Some(conn) => conn,
+            _ => {
+                return Err(MutationExecutorError::Bind(
+                    "mysql transaction is closed".to_owned(),
+                ));
+            }
         };
         conn.query_drop("COMMIT").await?;
         Ok(())
@@ -835,10 +841,13 @@ impl MysqlTransactionExecutor {
 
     pub async fn rollback(&self) -> Result<(), MutationExecutorError> {
         let conn_opt = self.conn.lock().await.take();
-        let Some(mut conn) = conn_opt else {
-            return Err(MutationExecutorError::Bind(
-                "mysql transaction is closed".to_owned(),
-            ));
+        let mut conn = match conn_opt {
+            Some(conn) => conn,
+            _ => {
+                return Err(MutationExecutorError::Bind(
+                    "mysql transaction is closed".to_owned(),
+                ));
+            }
         };
         conn.query_drop("ROLLBACK").await?;
         Ok(())
@@ -879,13 +888,16 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn live_query_and_mutation_logs_mask_field_values_when_configured() {
-        let Ok(url) = std::env::var("TEAQL_TEST_MYSQL_URL") else {
-            assert!(
-                !std::env::var("TEAQL_REQUIRE_LIVE_DB")
-                    .is_ok_and(|flag| flag.eq_ignore_ascii_case("true")),
-                "TEAQL_TEST_MYSQL_URL is required for live provider tests"
-            );
-            return;
+        let url = match std::env::var("TEAQL_TEST_MYSQL_URL") {
+            Ok(url) => url,
+            _ => {
+                assert!(
+                    !std::env::var("TEAQL_REQUIRE_LIVE_DB")
+                        .is_ok_and(|flag| flag.eq_ignore_ascii_case("true")),
+                    "TEAQL_TEST_MYSQL_URL is required for live provider tests"
+                );
+                return;
+            }
         };
         let pool = mysql_async::Pool::new(url.as_str());
         let transport = MysqlMutationExecutor::new(pool.clone());
@@ -1039,8 +1051,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn context_schema_rejects_provider_owned_bootstrap_graphs_when_configured() {
-        let Ok(url) = std::env::var("TEAQL_TEST_MYSQL_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_MYSQL_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = mysql_async::Pool::new(url.as_str());
         let executor = MysqlMutationExecutor::new(pool.clone());
@@ -1079,8 +1094,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn streams_from_real_mysql_when_configured() {
-        let Ok(url) = std::env::var("TEAQL_TEST_MYSQL_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_MYSQL_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let executor = MysqlMutationExecutor::new(mysql_async::Pool::new(url.as_str()));
         let query = CompiledQuery { log_context: Default::default(), sql: "SELECT id FROM (SELECT 1 id UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5) fixture ORDER BY id".to_owned(), params: vec![], comment: None };
@@ -1094,8 +1112,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn boolean_roundtrips_real_mysql_when_configured() {
-        let Ok(url) = std::env::var("TEAQL_TEST_MYSQL_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_MYSQL_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let executor = MysqlMutationExecutor::new(mysql_async::Pool::new(url.as_str()));
         executor
@@ -1158,8 +1179,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn ensure_schema_rejects_incompatible_existing_column_type() {
-        let Ok(url) = std::env::var("TEAQL_TEST_MYSQL_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_MYSQL_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let executor = MysqlMutationExecutor::new(mysql_async::Pool::new(url.as_str()));
         executor
@@ -1207,8 +1231,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn ensure_schema_preflights_later_entity_before_earlier_ddl() {
-        let Ok(url) = std::env::var("TEAQL_TEST_MYSQL_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_MYSQL_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = mysql_async::Pool::new(url.as_str());
         let executor = MysqlMutationExecutor::new(pool.clone());
@@ -1274,8 +1301,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn ensure_schema_preflights_orphan_rows_before_unrelated_ddl() {
-        let Ok(url) = std::env::var("TEAQL_TEST_MYSQL_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_MYSQL_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = mysql_async::Pool::new(url.as_str());
         let executor = MysqlMutationExecutor::new(pool.clone());
@@ -1378,8 +1408,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn ensure_schema_accepts_covering_shapes_and_rejects_narrower_mysql_columns() {
-        let Ok(url) = std::env::var("TEAQL_TEST_MYSQL_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_MYSQL_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let executor = MysqlMutationExecutor::new(mysql_async::Pool::new(url.as_str()));
         executor
@@ -1469,8 +1502,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn ensure_schema_rejects_incompatible_existing_column_nullability() {
-        let Ok(url) = std::env::var("TEAQL_TEST_MYSQL_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_MYSQL_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let executor = MysqlMutationExecutor::new(mysql_async::Pool::new(url.as_str()));
         executor
@@ -1526,8 +1562,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn required_column_evolution_has_no_mysql_magic_default() {
-        let Ok(url) = std::env::var("TEAQL_TEST_MYSQL_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_MYSQL_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let executor = MysqlMutationExecutor::new(mysql_async::Pool::new(url.as_str()));
         executor
@@ -1641,8 +1680,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn concurrent_schema_evolution_is_idempotent_when_configured() {
-        let Ok(url) = std::env::var("TEAQL_TEST_MYSQL_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_MYSQL_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = mysql_async::Pool::new(url.as_str());
         let executor = MysqlMutationExecutor::new(pool.clone());
@@ -1708,8 +1750,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn ensure_schema_creates_foreign_key_once_by_semantics() {
-        let Ok(url) = std::env::var("TEAQL_TEST_MYSQL_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_MYSQL_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = mysql_async::Pool::new(url.as_str());
         let executor = MysqlMutationExecutor::new(pool.clone());
@@ -1811,8 +1856,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn ensure_schema_reports_colliding_foreign_key_name_before_add_constraint() {
-        let Ok(url) = std::env::var("TEAQL_TEST_MYSQL_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_MYSQL_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = mysql_async::Pool::new(url.as_str());
         let executor = MysqlMutationExecutor::new(pool.clone());
@@ -1905,8 +1953,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn ensure_schema_rejects_composite_fk_that_matches_only_first_key() {
-        let Ok(url) = std::env::var("TEAQL_TEST_MYSQL_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_MYSQL_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = mysql_async::Pool::new(url.as_str());
         let executor = MysqlMutationExecutor::new(pool.clone());
@@ -1999,8 +2050,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn ensure_schema_keeps_cross_datasource_and_external_relations_logical() {
-        let Ok(url) = std::env::var("TEAQL_TEST_MYSQL_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_MYSQL_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = mysql_async::Pool::new(url.as_str());
         let executor = MysqlMutationExecutor::new(pool.clone());
@@ -2076,8 +2130,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn first_schema_install_creates_declared_indexes() {
-        let Ok(url) = std::env::var("TEAQL_TEST_MYSQL_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_MYSQL_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let executor = MysqlMutationExecutor::new(mysql_async::Pool::new(url.as_str()));
         executor
@@ -2117,8 +2174,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn ensure_schema_rejects_wrong_shape_behind_declared_index_name() {
-        let Ok(url) = std::env::var("TEAQL_TEST_MYSQL_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_MYSQL_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = mysql_async::Pool::new(url.as_str());
         let executor = MysqlMutationExecutor::new(pool.clone());
@@ -2241,8 +2301,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn ensure_schema_uses_bounded_stable_declared_index_names() {
-        let Ok(url) = std::env::var("TEAQL_TEST_MYSQL_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_MYSQL_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = mysql_async::Pool::new(url.as_str());
         let executor = MysqlMutationExecutor::new(pool.clone());
@@ -2313,8 +2376,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn mysql_id_space_overflow_reports_safe_actionable_context() {
-        let Ok(url) = std::env::var("TEAQL_TEST_MYSQL_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_MYSQL_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let pool = mysql_async::Pool::new(url.as_str());
         let executor = MysqlMutationExecutor::new(pool.clone());
@@ -2371,8 +2437,11 @@ mod streaming_tests {
 
     #[tokio::test]
     async fn temporal_debug_sql_matches_real_mysql_when_configured() {
-        let Ok(url) = std::env::var("TEAQL_TEST_MYSQL_URL") else {
-            return;
+        let url = match std::env::var("TEAQL_TEST_MYSQL_URL") {
+            Ok(url) => url,
+            _ => {
+                return;
+            }
         };
         let executor = MysqlMutationExecutor::new(mysql_async::Pool::new(url.as_str()));
         executor
@@ -2524,21 +2593,21 @@ impl MysqlIdSpaceGenerator {
                 if conn.affected_rows() == 1 {
                     return Ok(next);
                 }
-            } else {
-                match conn.exec_drop(&insert_sql, (entity,)).await {
-                    Ok(()) if conn.affected_rows() == 1 => return Ok(1),
-                    Ok(()) => {
-                        return Err(MutationExecutorError::Bind(format!(
-                            "MySQL ID provider insert for ID space {entity} in table {} changed {} rows on optimistic-lock attempt {attempt}",
-                            self.table_name,
-                            conn.affected_rows()
-                        )));
-                    }
-                    Err(error) => {
-                        let winner: Option<u64> = conn.exec_first(&select_sql, (entity,)).await?;
-                        if winner.is_none() {
-                            return Err(error.into());
-                        }
+                continue;
+            }
+            match conn.exec_drop(&insert_sql, (entity,)).await {
+                Ok(()) if conn.affected_rows() == 1 => return Ok(1),
+                Ok(()) => {
+                    return Err(MutationExecutorError::Bind(format!(
+                        "MySQL ID provider insert for ID space {entity} in table {} changed {} rows on optimistic-lock attempt {attempt}",
+                        self.table_name,
+                        conn.affected_rows()
+                    )));
+                }
+                Err(error) => {
+                    let winner: Option<u64> = conn.exec_first(&select_sql, (entity,)).await?;
+                    if winner.is_none() {
+                        return Err(error.into());
                     }
                 }
             }
@@ -2683,7 +2752,10 @@ async fn ensure_mysql_declared_index_shapes(
         if !correct {
             return Err(MutationExecutorError::Bind(format!(
                 "MySQL declared index shape mismatch: table={table}, index={name}; expected={} full visible BTREE on ({}) with ascending keys; installed={installed:?}; drop/rename the colliding index or migrate the table explicitly",
-                if unique { "unique" } else { "non-unique" },
+                match unique {
+                    true => "unique",
+                    false => "non-unique",
+                },
                 expected_columns.join(", ")
             )));
         }
@@ -2736,8 +2808,11 @@ fn bind_mysql(value: &Value) -> Result<mysql_async::Value, MutationExecutorError
 fn decode_mysql_compact_rows(
     rows: Vec<mysql_async::Row>,
 ) -> Result<Vec<CompactRow>, MutationExecutorError> {
-    let Some(first) = rows.first() else {
-        return Ok(Vec::new());
+    let first = match rows.first() {
+        Some(first) => first,
+        _ => {
+            return Ok(Vec::new());
+        }
     };
     let columns: Arc<[String]> = first
         .columns_ref()

@@ -296,21 +296,24 @@ impl MutationRequest {
             MutationCommand::Batch(_) => return Vec::new(),
         };
         let mut trace = self.trace_chain().to_vec();
-        if let Some(root) = trace
+        match trace
             .iter_mut()
             .find(|node| node.kind == TraceKind::AuditReason)
         {
-            root.comment = self.comment().to_owned();
-        } else {
-            trace.insert(
-                0,
-                TraceNode::typed(
-                    TraceKind::AuditReason,
-                    entity,
-                    id.filter(|id| *id > 0),
-                    self.comment(),
-                ),
-            );
+            Some(root) => {
+                root.comment = self.comment().to_owned();
+            }
+            _ => {
+                trace.insert(
+                    0,
+                    TraceNode::typed(
+                        TraceKind::AuditReason,
+                        entity,
+                        id.filter(|id| *id > 0),
+                        self.comment(),
+                    ),
+                );
+            }
         }
         trace
     }

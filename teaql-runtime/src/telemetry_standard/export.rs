@@ -129,19 +129,26 @@ fn acknowledge(
                 .map(|p| (p.rejected_data_points, !p.error_message.is_empty()))
         }),
     };
-    let Ok(partial) = decoded else {
-        health.response(signal, 0, ResponseKind::Invalid);
-        return Err(failure());
+    let partial = match decoded {
+        Ok(partial) => partial,
+        _ => {
+            health.response(signal, 0, ResponseKind::Invalid);
+            return Err(failure());
+        }
     };
     if let Some((rejected, warning)) = partial {
         if rejected < 0 || rejected as u64 > maximum_rejected as u64 {
             health.response(signal, 0, ResponseKind::Invalid);
             return Err(failure());
         }
-        if rejected > 0 {
-            health.response(signal, rejected as u64, ResponseKind::PartialSuccess);
-        } else if warning {
-            health.response(signal, 0, ResponseKind::Warning);
+        match (rejected, warning) {
+            (1.., _) => {
+                health.response(signal, rejected as u64, ResponseKind::PartialSuccess);
+            }
+            (_, true) => {
+                health.response(signal, 0, ResponseKind::Warning);
+            }
+            _ => (),
         }
         // An empty 0a00 partial wrapper is full acceptance, not a warning.
     }
@@ -183,11 +190,11 @@ impl Exporter {
         self
     }
     fn send(&self, body: Vec<u8>, batch_entries: usize, maximum_rejected: usize) -> OTelSdkResult {
-        let result = if self.closed.load(Ordering::Acquire) {
-            Err(OTelSdkError::AlreadyShutdown)
-        } else {
-            self.transport
-                .send(self.signal, body, maximum_rejected, &self.health)
+        let result = match self.closed.load(Ordering::Acquire) {
+            true => Err(OTelSdkError::AlreadyShutdown),
+            false => self
+                .transport
+                .send(self.signal, body, maximum_rejected, &self.health),
         };
         if result.is_err() {
             self.health.lost(self.signal, batch_entries);

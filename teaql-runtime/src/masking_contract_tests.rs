@@ -488,10 +488,11 @@ fn mixed_policies_preserve_sql_and_execution_values() {
     source.log_context.parameter_policies = vec![Masked, Plain, Credential, Unknown, Plain];
     for allow in [false, true] {
         let safe = sql_entry(&source, allow);
-        assert!(safe.debug_sql.contains(if allow {
-            "name = 'Riverside'"
-        } else {
-            "name = 'Ri*****de' /* masked */"
+        assert!(safe.debug_sql.contains(match allow {
+            true => "name = 'Riverside'",
+            false => {
+                "name = 'Ri*****de' /* masked */"
+            }
         }));
         assert!(safe.debug_sql.contains("status = 'ACTIVE'"));
         assert!(safe.debug_sql.contains("WHERE id = 17"));

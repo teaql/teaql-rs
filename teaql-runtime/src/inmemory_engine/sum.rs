@@ -59,11 +59,15 @@ pub(super) fn exact_sum(aggregate: &Aggregate, rows: &[CompactRow]) -> Result<Va
             (Some(Domain::Unsigned), Domain::Unsigned) => Domain::Unsigned,
             _ => Domain::Decimal,
         });
-        if next_scale > scale {
-            coefficient *= BigInt::from(10_u8).pow(next_scale - scale);
-            scale = next_scale;
-        } else if next_scale < scale {
-            next *= BigInt::from(10_u8).pow(scale - next_scale);
+        match next_scale.cmp(&scale) {
+            std::cmp::Ordering::Greater => {
+                coefficient *= BigInt::from(10_u8).pow(next_scale - scale);
+                scale = next_scale;
+            }
+            std::cmp::Ordering::Less => {
+                next *= BigInt::from(10_u8).pow(scale - next_scale);
+            }
+            _ => (),
         }
         coefficient += next;
     }
@@ -87,10 +91,9 @@ pub(super) fn exact_sum(aggregate: &Aggregate, rows: &[CompactRow]) -> Result<Va
                 scale -= 1;
             }
             if coefficient.abs() > maximum {
-                let kind = if coefficient.abs() > &maximum * ten.pow(scale) {
-                    Kind::NumericOverflow
-                } else {
-                    Kind::DecimalPrecisionLoss
+                let kind = match coefficient.abs() > &maximum * ten.pow(scale) {
+                    true => Kind::NumericOverflow,
+                    false => Kind::DecimalPrecisionLoss,
                 };
                 return Err(Error::sum(aggregate, kind));
             }

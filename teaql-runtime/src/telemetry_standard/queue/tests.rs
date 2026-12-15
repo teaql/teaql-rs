@@ -157,12 +157,11 @@ impl Blocker {
         }
         self.exported.fetch_add(entries, Ordering::SeqCst);
         if self.fail {
-            Err(OTelSdkError::InternalFailure(
+            return Err(OTelSdkError::InternalFailure(
                 "controlled export failure".into(),
-            ))
-        } else {
-            Ok(())
+            ));
         }
+        Ok(())
     }
     fn unblock(&self) {
         *self.released.lock().unwrap() = true;

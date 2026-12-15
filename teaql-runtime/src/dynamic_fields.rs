@@ -44,10 +44,9 @@ impl DynamicFieldBatch {
         for id in ids {
             let remaining = occurrences.get_mut(id).expect("requested owner");
             *remaining -= 1;
-            let values = if *remaining == 0 {
-                self.rows.remove(id)
-            } else {
-                self.rows.get(id).cloned()
+            let values = match *remaining {
+                0 => self.rows.remove(id),
+                _ => self.rows.get(id).cloned(),
             }
             .ok_or_else(|| invalid("DYNAMIC_FIELD_BATCH_OMITTED_OWNER"))?;
             if values.keys().any(|code| !selection.contains(code)) {

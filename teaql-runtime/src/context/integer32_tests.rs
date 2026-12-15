@@ -64,8 +64,9 @@ fn values() -> EntityValues {
     .into()
 }
 fn assert_invalid(error: RuntimeError, field: &str) {
-    let RuntimeError::Check(results) = error else {
-        panic!("expected a structured validation result")
+    let results = match error {
+        RuntimeError::Check(results) => results,
+        _ => panic!("expected a structured validation result"),
     };
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].rule, CheckRule::InvalidType);

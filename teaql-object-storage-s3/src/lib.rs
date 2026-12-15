@@ -29,10 +29,9 @@ impl S3ObjectStorage {
             .map_err(|error| {
                 let mapped = translate(&error);
                 if mapped.0 == StorageErrorCode::NotFound {
-                    StorageError(StorageErrorCode::Unavailable)
-                } else {
-                    mapped
+                    return StorageError(StorageErrorCode::Unavailable);
                 }
+                mapped
             })
     }
 }

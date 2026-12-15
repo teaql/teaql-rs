@@ -69,15 +69,16 @@ fn decode_compact_row_with_read_metadata<T: Entity>(
             Arc::as_ptr(&base) as usize,
             Arc::as_ptr(fields.selected_codes()) as usize,
         );
-        let state = if let Some((_, _, state)) = shapes.states.get(&key) {
-            Arc::clone(state)
-        } else {
-            let state = teaql_core::LoadedSnapshot::with_dynamic_fields(&base, &fields)
-                .map_err(|message| EntityError::new(T::ENTITY_NAME, message))?;
-            shapes
-                .states
-                .insert(key, (base, fields.selected_codes().clone(), state.clone()));
-            state
+        let state = match shapes.states.get(&key) {
+            Some((_, _, state)) => Arc::clone(state),
+            _ => {
+                let state = teaql_core::LoadedSnapshot::with_dynamic_fields(&base, &fields)
+                    .map_err(|message| EntityError::new(T::ENTITY_NAME, message))?;
+                shapes
+                    .states
+                    .insert(key, (base, fields.selected_codes().clone(), state.clone()));
+                state
+            }
         };
         entity.install_loaded_dynamic_fields(fields, state)?;
     }
@@ -180,31 +181,34 @@ impl InMemoryEntityGraphDecoderRegistry {
                 }
                 Ok(value)
             };
-            if edge.many {
-                let data = rows
-                    .into_iter()
-                    .map(&mut hydrate)
-                    .collect::<Result<Vec<_>, _>>()?;
-                graph.install_json_relation_list(
-                    root.json_view_id(),
-                    edge.owner,
-                    edge.id,
-                    edge.relation,
-                    SmartList {
-                        data,
-                        is_loaded: true,
-                        ..Default::default()
-                    },
-                );
-            } else {
-                let value = rows.into_iter().next().map(hydrate).transpose()?;
-                graph.install_typed_relation_option(
-                    root.json_view_id(),
-                    edge.owner,
-                    edge.id,
-                    edge.relation,
-                    value,
-                );
+            match edge.many {
+                true => {
+                    let data = rows
+                        .into_iter()
+                        .map(&mut hydrate)
+                        .collect::<Result<Vec<_>, _>>()?;
+                    graph.install_json_relation_list(
+                        root.json_view_id(),
+                        edge.owner,
+                        edge.id,
+                        edge.relation,
+                        SmartList {
+                            data,
+                            is_loaded: true,
+                            ..Default::default()
+                        },
+                    );
+                }
+                false => {
+                    let value = rows.into_iter().next().map(hydrate).transpose()?;
+                    graph.install_typed_relation_option(
+                        root.json_view_id(),
+                        edge.owner,
+                        edge.id,
+                        edge.relation,
+                        value,
+                    );
+                }
             }
             Ok(())
         }

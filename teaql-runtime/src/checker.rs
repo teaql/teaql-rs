@@ -623,21 +623,24 @@ where
                         })
                 };
                 let before_intent = native_intent(&entity);
-                if self.checker.separate_fix_and_check() {
-                    if eligible {
+                match self.checker.separate_fix_and_check() {
+                    true => {
+                        if eligible {
+                            self.checker
+                                .fix_typed(context, &mut entity, status, location, results);
+                        }
                         self.checker
-                            .fix_typed(context, &mut entity, status, location, results);
+                            .check_typed(context, &entity, status, location, results, eligible);
                     }
-                    self.checker
-                        .check_typed(context, &entity, status, location, results, eligible);
-                } else {
-                    self.checker.check_and_fix_typed(
-                        context,
-                        &mut entity,
-                        status,
-                        location,
-                        results,
-                    );
+                    false => {
+                        self.checker.check_and_fix_typed(
+                            context,
+                            &mut entity,
+                            status,
+                            location,
+                            results,
+                        );
+                    }
                 }
                 let after_intent = native_intent(&entity);
                 let after_check = entity.into_values();
@@ -733,9 +736,9 @@ where
                 prior.rule == results[index].rule && prior.location == results[index].location
             }) {
                 results.remove(index);
-            } else {
-                index += 1;
+                continue;
             }
+            index += 1;
         }
     }
 }

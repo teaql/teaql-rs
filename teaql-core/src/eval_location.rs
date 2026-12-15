@@ -103,21 +103,25 @@ impl ExpressionPath {
             match segment {
                 Segment::Property { name, method } => {
                     result.push('.');
-                    if let Some(method) = method {
-                        result.push_str(method);
-                    } else {
-                        result.push_str("get_");
-                        result.push_str(name);
+                    match method {
+                        Some(method) => {
+                            result.push_str(method);
+                        }
+                        _ => {
+                            result.push_str("get_");
+                            result.push_str(name);
+                        }
                     }
                     result.push_str("()");
                 }
-                Segment::Index { index, first } => {
-                    if *first {
+                Segment::Index { index, first } => match *first {
+                    true => {
                         result.push_str(".first()");
-                    } else {
+                    }
+                    false => {
                         result.push_str(&format!(".get({index})"));
                     }
-                }
+                },
                 Segment::Operation(call) => {
                     result.push('.');
                     result.push_str(call);

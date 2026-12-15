@@ -57,16 +57,15 @@ pub(crate) fn current_graph_fix_time(context: &UserContext) -> Option<teaql_core
 /// preserving the enclosing graph's snapshot for composed child checkers.
 pub(crate) fn with_fix_time<T>(context: &UserContext, operation: impl FnOnce() -> T) -> T {
     if current_graph_fix_time(context).is_some() {
-        operation()
-    } else {
-        let snapshot = FixClockSnapshot::capture(context);
-        let evidence = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let result = GRAPH_FIX_TIME.sync_scope(snapshot, || {
-            GRAPH_FIX_EVIDENCE.sync_scope((snapshot.context, evidence.clone()), operation)
-        });
-        context.replace_last_fix_evidence(evidence.lock().unwrap().clone());
-        result
+        return operation();
     }
+    let snapshot = FixClockSnapshot::capture(context);
+    let evidence = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let result = GRAPH_FIX_TIME.sync_scope(snapshot, || {
+        GRAPH_FIX_EVIDENCE.sync_scope((snapshot.context, evidence.clone()), operation)
+    });
+    context.replace_last_fix_evidence(evidence.lock().unwrap().clone());
+    result
 }
 
 async fn with_graph_fix_scope<F: Future>(context: &UserContext, operation: F) -> F::Output {
@@ -386,11 +385,12 @@ where
                                 .map_err(RuntimeError::from)
                                 .map_err(DataServiceError::Runtime)?,
                         );
-                    let update_preimages = if context.committed_event_source().is_some() {
-                        crate::committed_events::capture_update_preimages(context, &eds, &root)
-                            .await?
-                    } else {
-                        BTreeMap::new()
+                    let update_preimages = match context.committed_event_source().is_some() {
+                        true => {
+                            crate::committed_events::capture_update_preimages(context, &eds, &root)
+                                .await?
+                        }
+                        false => BTreeMap::new(),
                     };
                     let locations = ledger_object_locations(&node);
                     let mut generated_ids = eds
@@ -525,10 +525,9 @@ fn decode_saved_ledger_entity<T: Entity>(
     });
     let fields = saved.dynamic_fields.take();
     let row = teaql_core::CompactRow::from_map(saved.values.into());
-    let mut entity = if preserve_relations {
-        T::from_compact_row_with_context(row, root)
-    } else {
-        T::from_compact_row(row)
+    let mut entity = match preserve_relations {
+        true => T::from_compact_row_with_context(row, root),
+        false => T::from_compact_row(row),
     }
     .map_err(|error| RuntimeError::Graph(error.to_string()))?;
     if let Some(fields) = restored_fields {
@@ -1016,8 +1015,11 @@ mod transactional_ledger_readback_tests {
         ) -> Result<bool, Self::Error> {
             let mut state = self.0.lock().unwrap();
             state.calls.push("transaction-outbox-append");
-            let Some(connection) = &state.sqlite else {
-                return Ok(false);
+            let connection = match &state.sqlite {
+                Some(connection) => connection,
+                _ => {
+                    return Ok(false);
+                }
             };
             connection
                 .execute(
@@ -1049,26 +1051,29 @@ mod transactional_ledger_readback_tests {
                     state.calls.push("commit-durable-ack-lost");
                     return Err(std::io::Error::other("COMMIT-SECRET-CANARY"));
                 }
-                if state.calls.contains(&"simulate-commit-ack-pending") {
-                    if let Some(connection) = &state.sqlite {
-                        connection
-                            .execute_batch("COMMIT")
-                            .map_err(std::io::Error::other)?;
+                match state.calls.contains(&"simulate-commit-ack-pending") {
+                    true => {
+                        if let Some(connection) = &state.sqlite {
+                            connection
+                                .execute_batch("COMMIT")
+                                .map_err(std::io::Error::other)?;
+                        }
+                        state.calls.push("commit-durable-ack-pending");
                     }
-                    state.calls.push("commit-durable-ack-pending");
-                } else {
-                    if let Some(connection) = &state.sqlite {
-                        connection
-                            .execute_batch("COMMIT")
-                            .map_err(std::io::Error::other)?;
+                    false => {
+                        if let Some(connection) = &state.sqlite {
+                            connection
+                                .execute_batch("COMMIT")
+                                .map_err(std::io::Error::other)?;
+                        }
+                        state.calls.push("commit");
+                        // Simulate a concurrent writer becoming visible just after commit.
+                        state.row.insert("version".to_owned(), Value::I64(3));
+                        state
+                            .row
+                            .insert("name".to_owned(), Value::Text("other writer".to_owned()));
+                        return Ok(());
                     }
-                    state.calls.push("commit");
-                    // Simulate a concurrent writer becoming visible just after commit.
-                    state.row.insert("version".to_owned(), Value::I64(3));
-                    state
-                        .row
-                        .insert("name".to_owned(), Value::Text("other writer".to_owned()));
-                    return Ok(());
                 }
             }
             std::future::pending().await
@@ -1312,10 +1317,9 @@ mod transactional_ledger_readback_tests {
                 .unwrap();
             assert_eq!(
                 persisted_name,
-                if failure_mode == "simulate-commit-ack-loss" {
-                    "updated"
-                } else {
-                    "before"
+                match failure_mode == "simulate-commit-ack-loss" {
+                    true => "updated",
+                    false => "before",
                 }
             );
             let durable_outbox_count: i64 = state
@@ -1328,10 +1332,9 @@ mod transactional_ledger_readback_tests {
                 .unwrap();
             assert_eq!(
                 durable_outbox_count,
-                if failure_mode == "simulate-commit-ack-loss" {
-                    1
-                } else {
-                    0
+                match failure_mode == "simulate-commit-ack-loss" {
+                    true => 1,
+                    false => 0,
                 }
             );
             let calls_before_retry = state.lock().unwrap().calls.len();
@@ -1820,19 +1823,23 @@ mod transactional_ledger_readback_tests {
             root.set_original_version(key.clone(), version);
             root.mark_as_delete(key.clone());
             let saver = GraphSaverFor::<Ambient>::new();
-            let result = if ledger {
-                saver
-                    .save_ledger_dyn(&context, node, root.clone(), None)
-                    .await
-            } else {
-                saver.save_graph_dyn(&context, node).await
+            let result = match ledger {
+                true => {
+                    saver
+                        .save_ledger_dyn(&context, node, root.clone(), None)
+                        .await
+                }
+                false => saver.save_graph_dyn(&context, node).await,
             };
             let error = result.expect_err("non-live deletion must reject");
-            let RuntimeError::Check(checks) = error else {
-                panic!(
-                    "deletion must reject before customer policy: {error}; resolutions={}",
-                    resolutions.lock().unwrap()
-                );
+            let checks = match error {
+                RuntimeError::Check(checks) => checks,
+                _ => {
+                    panic!(
+                        "deletion must reject before customer policy: {error}; resolutions={}",
+                        resolutions.lock().unwrap()
+                    );
+                }
             };
             assert_eq!(checks.len(), 1);
             let wire = checks[0].to_wire(crate::JsonFieldNamingProfile::CamelCase);
@@ -1897,25 +1904,28 @@ mod transactional_ledger_readback_tests {
             root.set_original_version(key.clone(), version);
             root.set(key.clone(), "name", Value::from("changed"));
             let saver = GraphSaverFor::<Ambient>::new();
-            let error = if ledger {
-                saver
-                    .save_ledger_dyn(&context, node, root.clone(), None)
-                    .await
-            } else {
-                saver.save_graph_dyn(&context, node).await
+            let error = match ledger {
+                true => {
+                    saver
+                        .save_ledger_dyn(&context, node, root.clone(), None)
+                        .await
+                }
+                false => saver.save_graph_dyn(&context, node).await,
             }
             .expect_err("invalid/exhausted versions must reject");
-            let RuntimeError::Check(checks) = error else {
-                panic!("expected structured lifecycle rejection, got {error}");
+            let checks = match error {
+                RuntimeError::Check(checks) => checks,
+                _ => {
+                    panic!("expected structured lifecycle rejection, got {error}");
+                }
             };
             assert_eq!(checks.len(), 1);
             let wire = checks[0].to_wire(crate::JsonFieldNamingProfile::CamelCase);
             assert_eq!(
                 wire.rule_id,
-                if version == i64::MAX {
-                    "version_exhausted"
-                } else {
-                    "invalid_version_state"
+                match version == i64::MAX {
+                    true => "version_exhausted",
+                    false => "invalid_version_state",
                 }
             );
             assert_eq!(wire.entity_type.as_deref(), Some("Task"));
@@ -2107,9 +2117,12 @@ fn graph_node_from_values(
             }
             continue;
         }
-        let Some(relation) = descriptor.relation_by_name(field) else {
-            node.values.insert_field(field_id, value);
-            continue;
+        let relation = match descriptor.relation_by_name(field) {
+            Some(relation) => relation,
+            _ => {
+                node.values.insert_field(field_id, value);
+                continue;
+            }
         };
 
         match value {
@@ -2127,11 +2140,14 @@ fn graph_node_from_values(
             Value::List(values) => {
                 let children = node.relations.entry(field.to_owned()).or_default();
                 for value in values {
-                    let Value::Object(record) = value else {
-                        return Err(RuntimeError::Graph(format!(
-                            "relation {}.{} expects object children, got {:?}",
-                            entity, field, value
-                        )));
+                    let record = match value {
+                        Value::Object(record) => record,
+                        _ => {
+                            return Err(RuntimeError::Graph(format!(
+                                "relation {}.{} expects object children, got {:?}",
+                                entity, field, value
+                            )));
+                        }
                     };
                     children.push(graph_node_from_values(
                         context,
@@ -2821,8 +2837,11 @@ fn hydrate_ledger_relations_borrowed(
 ) -> Result<(), RuntimeError> {
     let descriptor = context.require_entity(&node.entity)?;
     for relation in &descriptor.relations {
-        let Some(local_value) = node.values.get(&relation.local_key).cloned() else {
-            continue;
+        let local_value = match node.values.get(&relation.local_key).cloned() {
+            Some(local_value) => local_value,
+            _ => {
+                continue;
+            }
         };
         let existing = node.relations.entry(relation.name.clone()).or_default();
         let existing_keys = existing
@@ -2850,10 +2869,9 @@ fn hydrate_ledger_relations_borrowed(
             if let Some(changes) = view.changes.changes().get(key) {
                 values.extend(storage_values_from_ledger(target_descriptor, changes)?);
             }
-            let foreign_value = if relation.foreign_key == "id" {
-                Some(&key.id)
-            } else {
-                values.get(&relation.foreign_key)
+            let foreign_value = match relation.foreign_key.as_str() {
+                "id" => Some(&key.id),
+                _ => values.get(&relation.foreign_key),
             };
             // Provider-loaded IDs can be signed while generated FK setters are
             // unsigned. Reuse the ledger's typed identity normalization rather
@@ -2872,14 +2890,13 @@ fn hydrate_ledger_relations_borrowed(
             values
                 .entry("id".to_owned())
                 .or_insert_with(|| key.id.clone());
-            let operation = if view.is_deleted(key) {
-                GraphOperation::Remove
-            } else if view.is_recovered(key) {
-                GraphOperation::Recover
-            } else if view.is_new(key) || view.original_version(key).is_none() {
-                GraphOperation::Create
-            } else {
-                GraphOperation::Upsert
+            let operation = match key {
+                key if view.is_deleted(key) => GraphOperation::Remove,
+                key if view.is_recovered(key) => GraphOperation::Recover,
+                key if view.is_new(key) || view.original_version(key).is_none() => {
+                    GraphOperation::Create
+                }
+                _ => GraphOperation::Upsert,
             };
             let mut child = GraphNode::new(key.entity.to_string());
             child.values = values;
@@ -3021,8 +3038,11 @@ fn preflight_pending_dynamic_entities(
     node: &GraphNode,
 ) -> Result<(), RuntimeError> {
     let changes = root.current_change_set();
-    let Some(dynamic) = changes.dynamic_changes() else {
-        return Ok(());
+    let dynamic = match changes.dynamic_changes() {
+        Some(dynamic) => dynamic,
+        _ => {
+            return Ok(());
+        }
     };
     let locations = ledger_object_locations(node);
     for key in dynamic.keys() {
@@ -3058,10 +3078,9 @@ fn preflight_pending_dynamic_entities(
             descriptor,
             &root.changed_field_names(key),
         )?);
-        pending.operation = if root.new_keys().contains(key) {
-            GraphOperation::Create
-        } else {
-            GraphOperation::Upsert
+        pending.operation = match root.new_keys().contains(key) {
+            true => GraphOperation::Create,
+            false => GraphOperation::Upsert,
         };
         preflight_graph(context, &mut pending, &ObjectLocation::root(), Some(root))?;
     }
@@ -3669,8 +3688,9 @@ mod tests {
                         .await
                         .unwrap_err(),
                 ] {
-                    let RuntimeError::RequestIntent(error) = error else {
-                        panic!("unexpected diagnostic: {error:?}")
+                    let error = match error {
+                        RuntimeError::RequestIntent(error) => error,
+                        _ => panic!("unexpected diagnostic: {error:?}"),
                     };
                     assert_eq!(error.code(), "REQUEST_COMMENT_REQUIRED");
                     assert_eq!(error.field, "comment");

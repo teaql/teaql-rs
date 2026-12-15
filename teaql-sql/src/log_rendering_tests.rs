@@ -17,10 +17,9 @@ fn projected_values_share_the_debug_renderer() {
     for kind in [Db::Sqlite, Db::MySql, Db::PostgreSql] {
         let query = CompiledQuery {
             log_context: Default::default(),
-            sql: if kind == Db::PostgreSql {
-                "SELECT $1, $2"
-            } else {
-                "SELECT ?, ?"
+            sql: match kind {
+                Db::PostgreSql => "SELECT $1, $2",
+                _ => "SELECT ?, ?",
             }
             .into(),
             params: vec![Value::Text("O'Reilly".into()), Value::I64(23)],
@@ -29,10 +28,9 @@ fn projected_values_share_the_debug_renderer() {
         assert_eq!(query.debug_sql(kind), "SELECT 'O''Reilly', 23");
         let safe = render_sql_with(&query.sql, kind, 2, |index| {
             if index == 0 {
-                Ok("'O''****ly' /* masked */".into())
-            } else {
-                render_sql_value(&query.params[index], kind)
+                return Ok("'O''****ly' /* masked */".into());
             }
+            render_sql_value(&query.params[index], kind)
         })
         .unwrap();
         assert_eq!(safe, "SELECT 'O''****ly' /* masked */, 23");

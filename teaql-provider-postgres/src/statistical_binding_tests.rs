@@ -102,17 +102,20 @@ fn actual_postgres_bitwise_fields_are_integer_typed_in_ordinary_and_layered_plan
             })
             .unwrap();
             let result = teaql_sql::compile_statistical_plan(&PostgresDialect, &plan);
-            if matches!(data_type, DataType::I64 | DataType::U64) {
-                assert!(ordinary.is_ok(), "{ordinary:?}");
-                assert!(result.is_ok(), "{result:?}");
-            } else {
-                for error in [ordinary.unwrap_err(), result.unwrap_err()] {
-                    let message = error.to_string();
-                    assert!(
-                        message.contains("bitwise aggregate requires an integer field"),
-                        "{message}"
-                    );
-                    assert!(!message.contains("Private Physical Field"), "{message}");
+            match data_type {
+                DataType::I64 | DataType::U64 => {
+                    assert!(ordinary.is_ok(), "{ordinary:?}");
+                    assert!(result.is_ok(), "{result:?}");
+                }
+                _ => {
+                    for error in [ordinary.unwrap_err(), result.unwrap_err()] {
+                        let message = error.to_string();
+                        assert!(
+                            message.contains("bitwise aggregate requires an integer field"),
+                            "{message}"
+                        );
+                        assert!(!message.contains("Private Physical Field"), "{message}");
+                    }
                 }
             }
             assert_eq!(parent, original);

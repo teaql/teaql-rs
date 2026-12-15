@@ -130,10 +130,9 @@ fn relation_top_n_operation(
     )
     .attribute(
         "teaql.relation.probe_count",
-        if selected_plan == RelationTopNExecutionPlan::BoundedProbes {
-            parent_count
-        } else {
-            0
+        match selected_plan {
+            RelationTopNExecutionPlan::BoundedProbes => parent_count,
+            _ => 0,
         },
     )
 }
@@ -143,8 +142,11 @@ fn relation_top_n_execution_plan(
     plan: &RelationLoadPlan,
     parent_count: usize,
 ) -> RelationTopNExecutionPlan {
-    let Some(query) = plan.query.as_ref().filter(|_| plan.many) else {
-        return RelationTopNExecutionPlan::Window;
+    let query = match plan.query.as_ref().filter(|_| plan.many) {
+        Some(query) => query,
+        _ => {
+            return RelationTopNExecutionPlan::Window;
+        }
     };
     if query.slice.is_none() {
         return RelationTopNExecutionPlan::Window;
@@ -155,10 +157,9 @@ fn relation_top_n_execution_plan(
         None => capabilities.small_parent_relation_probes,
     };
     if use_probes {
-        RelationTopNExecutionPlan::BoundedProbes
-    } else {
-        RelationTopNExecutionPlan::Window
+        return RelationTopNExecutionPlan::BoundedProbes;
     }
+    RelationTopNExecutionPlan::Window
 }
 
 fn provider_owns_relation_probe_batch(
@@ -268,10 +269,10 @@ where
             if plan.children.is_empty() {
                 self.hydrate_compact_flat_leaf(parent_rows, plan, root, graph)
                     .await?;
-            } else {
-                self.hydrate_compact_flat_plan(parent_rows, plan, root, graph)
-                    .await?;
+                continue;
             }
+            self.hydrate_compact_flat_plan(parent_rows, plan, root, graph)
+                .await?;
         }
         Ok(())
     }
@@ -525,8 +526,8 @@ where
                     .operation()
                     .is_some_and(|op| op.kind() == teaql_core::QueryOperationKind::Facet)
             });
-            let operation_scope = if let Some(facet) = facet_parent {
-                facet
+            let operation_scope = match facet_parent {
+                Some(facet) => facet
                     .derive_helper(
                         &plan.target_entity,
                         format!(
@@ -537,14 +538,17 @@ where
                                 .unwrap_or(&plan.relation_name)
                         ),
                     )
-                    .map_err(|error| DataServiceError::Runtime(error.into()))?
-            } else {
-                let operation = aggregate.operation.clone().unwrap_or_else(|| {
-                    teaql_core::QueryOperation::framework(teaql_core::QueryOperationKind::Aggregate)
+                    .map_err(|error| DataServiceError::Runtime(error.into()))?,
+                _ => {
+                    let operation = aggregate.operation.clone().unwrap_or_else(|| {
+                        teaql_core::QueryOperation::framework(
+                            teaql_core::QueryOperationKind::Aggregate,
+                        )
                         .with_alias(&aggregate.alias)
                         .with_relation(&aggregate.relation_name)
-                });
-                parent.derive_operation(&plan.target_entity, operation)
+                    });
+                    parent.derive_operation(&plan.target_entity, operation)
+                }
             };
             let comment = aggregate
                 .query
@@ -847,10 +851,9 @@ where
                     .and_then(|value| {
                         let key = FlatIdentityKey::from_value(value);
                         if plan.local_key == "id" {
-                            buckets.remove(&key)
-                        } else {
-                            buckets.get(&key).cloned()
+                            return buckets.remove(&key);
                         }
+                        buckets.get(&key).cloned()
                     })
                     .unwrap_or_default();
 
@@ -887,8 +890,11 @@ where
                 if let Some((inverse_name, inverse_many)) = &inverse_relation {
                     let parent_record = parent.clone();
                     for child in &related {
-                        let Some(child_id) = child.get("id").and_then(Value::try_u64) else {
-                            continue;
+                        let child_id = match child.get("id").and_then(Value::try_u64) {
+                            Some(child_id) => child_id,
+                            _ => {
+                                continue;
+                            }
                         };
                         if *inverse_many {
                             context
@@ -902,19 +908,19 @@ where
                                     inverse_name,
                                 )
                                 .map_err(DataServiceError::Entity)?;
-                        } else {
-                            context
-                                .decode_compact_entity_option_into_graph(
-                                    &plan.parent_entity,
-                                    vec![parent_record.clone()],
-                                    root,
-                                    graph,
-                                    &plan.target_entity,
-                                    child_id,
-                                    inverse_name,
-                                )
-                                .map_err(DataServiceError::Entity)?;
+                            continue;
                         }
+                        context
+                            .decode_compact_entity_option_into_graph(
+                                &plan.parent_entity,
+                                vec![parent_record.clone()],
+                                root,
+                                graph,
+                                &plan.target_entity,
+                                child_id,
+                                inverse_name,
+                            )
+                            .map_err(DataServiceError::Entity)?;
                     }
                 }
 
@@ -925,47 +931,47 @@ where
                             "loaded reverse relation owner is missing its u64 id",
                         ))
                     })?;
-                    if plan.many {
-                        context
-                            .decode_compact_smart_list_into_graph(
-                                &plan.target_entity,
-                                SmartList {
-                                    facets,
-                                    ..SmartList::new(related)
-                                },
-                                root,
-                                graph,
-                                &plan.parent_entity,
-                                owner_id,
-                                &plan.relation_name,
-                            )
-                            .map_err(DataServiceError::Entity)?;
-                    } else {
-                        context
-                            .decode_compact_entity_option_into_graph(
-                                &plan.target_entity,
-                                related,
-                                root,
-                                graph,
-                                &plan.parent_entity,
-                                owner_id,
-                                &plan.relation_name,
-                            )
-                            .map_err(DataServiceError::Entity)?;
+                    match plan.many {
+                        true => {
+                            context
+                                .decode_compact_smart_list_into_graph(
+                                    &plan.target_entity,
+                                    SmartList {
+                                        facets,
+                                        ..SmartList::new(related)
+                                    },
+                                    root,
+                                    graph,
+                                    &plan.parent_entity,
+                                    owner_id,
+                                    &plan.relation_name,
+                                )
+                                .map_err(DataServiceError::Entity)?;
+                        }
+                        false => {
+                            context
+                                .decode_compact_entity_option_into_graph(
+                                    &plan.target_entity,
+                                    related,
+                                    root,
+                                    graph,
+                                    &plan.parent_entity,
+                                    owner_id,
+                                    &plan.relation_name,
+                                )
+                                .map_err(DataServiceError::Entity)?;
+                        }
                     }
-                } else if related.is_empty() {
+                    continue;
+                }
+                if related.is_empty() {
                     self.install_unfetched_forward_detail(parent, plan, root, graph)?;
-                } else {
-                    for child in related {
-                        context
-                            .decode_compact_entity_into_graph(
-                                &plan.target_entity,
-                                child,
-                                root,
-                                graph,
-                            )
-                            .map_err(DataServiceError::Entity)?;
-                    }
+                    continue;
+                }
+                for child in related {
+                    context
+                        .decode_compact_entity_into_graph(&plan.target_entity, child, root, graph)
+                        .map_err(DataServiceError::Entity)?;
                 }
             }
             Ok(())
@@ -1008,46 +1014,50 @@ where
                     child_repo
                         .hydrate_compact_flat_leaf(&mut child_rows, child_plan, root, graph)
                         .await?;
-                } else {
-                    child_repo
-                        .hydrate_compact_flat_plan(&mut child_rows, child_plan, root, graph)
-                        .await?;
+                    continue;
                 }
+                child_repo
+                    .hydrate_compact_flat_plan(&mut child_rows, child_plan, root, graph)
+                    .await?;
             }
 
-            if installed_before_children {
-                // Keep this edge's exact projection, including the availability
-                // of newly hydrated descendants, without replacing table peers.
-                for parent in parent_rows.iter() {
-                    let owner_id = parent.get("id").and_then(Value::try_u64).ok_or_else(|| {
-                        DataServiceError::Entity(teaql_core::EntityError::new(
-                            &plan.parent_entity,
-                            "forward relation owner is missing its u64 id",
-                        ))
-                    })?;
-                    let rows = child_rows
-                        .iter()
-                        .filter(|row| row.get(&plan.foreign_key) == parent.get(&plan.local_key))
-                        .cloned()
-                        .collect();
-                    self.data_service
-                        .metadata
-                        .context
-                        .decode_compact_entity_option_into_graph(
-                            &plan.target_entity,
-                            rows,
-                            root,
-                            graph,
-                            &plan.parent_entity,
-                            owner_id,
-                            &plan.relation_name,
-                        )
-                        .map_err(DataServiceError::Entity)?;
+            match installed_before_children {
+                true => {
+                    // Keep this edge's exact projection, including the availability
+                    // of newly hydrated descendants, without replacing table peers.
+                    for parent in parent_rows.iter() {
+                        let owner_id =
+                            parent.get("id").and_then(Value::try_u64).ok_or_else(|| {
+                                DataServiceError::Entity(teaql_core::EntityError::new(
+                                    &plan.parent_entity,
+                                    "forward relation owner is missing its u64 id",
+                                ))
+                            })?;
+                        let rows = child_rows
+                            .iter()
+                            .filter(|row| row.get(&plan.foreign_key) == parent.get(&plan.local_key))
+                            .cloned()
+                            .collect();
+                        self.data_service
+                            .metadata
+                            .context
+                            .decode_compact_entity_option_into_graph(
+                                &plan.target_entity,
+                                rows,
+                                root,
+                                graph,
+                                &plan.parent_entity,
+                                owner_id,
+                                &plan.relation_name,
+                            )
+                            .map_err(DataServiceError::Entity)?;
+                    }
+                    Ok(())
                 }
-                Ok(())
-            } else {
-                self.install_compact_flat_relation(parent_rows, plan, child_rows, root, graph)
-                    .await
+                false => {
+                    self.install_compact_flat_relation(parent_rows, plan, child_rows, root, graph)
+                        .await
+                }
             }
         })
     }
@@ -1136,9 +1146,9 @@ where
                     ) {
                         parent.mark_relation_loaded(&plan.relation_name, &mut shapes);
                     }
-                } else {
-                    parent.mark_relation_loaded(&plan.relation_name, &mut shapes);
+                    continue;
                 }
+                parent.mark_relation_loaded(&plan.relation_name, &mut shapes);
             }
             return Ok(());
         }
@@ -1162,10 +1172,9 @@ where
                 .and_then(|value| {
                     let key = FlatIdentityKey::from_value(value);
                     if plan.local_key == "id" {
-                        buckets.remove(&key)
-                    } else {
-                        buckets.get(&key).cloned()
+                        return buckets.remove(&key);
                     }
+                    buckets.get(&key).cloned()
                 })
                 .unwrap_or_default();
 
@@ -1192,40 +1201,43 @@ where
                         "loaded reverse relation owner is missing its u64 id",
                     ))
                 })?;
-                if plan.many {
-                    context
-                        .decode_compact_smart_list_into_graph(
-                            &plan.target_entity,
-                            SmartList {
-                                facets,
-                                ..SmartList::new(related)
-                            },
-                            root,
-                            graph,
-                            &plan.parent_entity,
-                            owner_id,
-                            &plan.relation_name,
-                        )
-                        .map_err(DataServiceError::Entity)?;
-                } else {
-                    context
-                        .decode_compact_entity_option_into_graph(
-                            &plan.target_entity,
-                            related,
-                            root,
-                            graph,
-                            &plan.parent_entity,
-                            owner_id,
-                            &plan.relation_name,
-                        )
-                        .map_err(DataServiceError::Entity)?;
+                match plan.many {
+                    true => {
+                        context
+                            .decode_compact_smart_list_into_graph(
+                                &plan.target_entity,
+                                SmartList {
+                                    facets,
+                                    ..SmartList::new(related)
+                                },
+                                root,
+                                graph,
+                                &plan.parent_entity,
+                                owner_id,
+                                &plan.relation_name,
+                            )
+                            .map_err(DataServiceError::Entity)?;
+                    }
+                    false => {
+                        context
+                            .decode_compact_entity_option_into_graph(
+                                &plan.target_entity,
+                                related,
+                                root,
+                                graph,
+                                &plan.parent_entity,
+                                owner_id,
+                                &plan.relation_name,
+                            )
+                            .map_err(DataServiceError::Entity)?;
+                    }
                 }
-            } else {
-                for child in related {
-                    context
-                        .decode_compact_entity_into_graph(&plan.target_entity, child, root, graph)
-                        .map_err(DataServiceError::Entity)?;
-                }
+                continue;
+            }
+            for child in related {
+                context
+                    .decode_compact_entity_into_graph(&plan.target_entity, child, root, graph)
+                    .map_err(DataServiceError::Entity)?;
             }
         }
         Ok(())
@@ -1362,6 +1374,17 @@ where
         Ok(rows)
     }
 
+    fn native_relation_query(
+        &self,
+        plan: &RelationLoadPlan,
+        parent_rows: &[CompactRow],
+        compact: bool,
+    ) -> SelectQuery {
+        if compact {
+            return self.query_for_compact_plan(plan, parent_rows);
+        }
+        self.query_for_plan(plan, parent_rows)
+    }
     async fn fetch_native_relation_rows(
         &self,
         child_repo: &EntityDataService<'a, E>,
@@ -1380,11 +1403,7 @@ where
             == RelationTopNExecutionPlan::BoundedProbes;
 
         if !probe {
-            let query = if compact {
-                self.query_for_compact_plan(plan, parent_rows)
-            } else {
-                self.query_for_plan(plan, parent_rows)
-            };
+            let query = self.native_relation_query(plan, parent_rows, compact);
             return child_repo.fetch_compact_all_internal(query).await;
         }
 
@@ -1394,11 +1413,7 @@ where
         let provider_owns_probe_batch =
             provider_owns_relation_probe_batch(&capabilities, plan, ids.len());
         if provider_owns_probe_batch && !self.data_service.metadata.capture_execution_metadata() {
-            let query = if compact {
-                self.query_for_compact_plan(plan, parent_rows)
-            } else {
-                self.query_for_plan(plan, parent_rows)
-            };
+            let query = self.native_relation_query(plan, parent_rows, compact);
             return child_repo.fetch_compact_all_internal(query).await;
         }
 
@@ -1418,8 +1433,11 @@ where
         plan: &RelationLoadPlan,
         local_value: Option<&Value>,
     ) -> Result<BTreeMap<String, SmartList<CompactRow>>, DataServiceError<E::Error>> {
-        let Some(source) = plan.query.as_ref().filter(|query| !query.facets.is_empty()) else {
-            return Ok(BTreeMap::new());
+        let source = match plan.query.as_ref().filter(|query| !query.facets.is_empty()) {
+            Some(source) => source,
+            _ => {
+                return Ok(BTreeMap::new());
+            }
         };
         let child_repo = self
             .relation_child_repo(plan)
@@ -1492,13 +1510,16 @@ where
             }
             return;
         }
-        let Some(id_property) = self
+        let id_property = match self
             .data_service
             .metadata
             .entity(&plan.target_entity)
             .and_then(|entity| entity.id_property())
-        else {
-            return;
+        {
+            Some(id_property) => id_property,
+            _ => {
+                return;
+            }
         };
         if !query
             .order_by
@@ -1647,27 +1668,24 @@ where
                 }
                 parent.set_loaded_relation(plan.relation_name.clone(), result);
             }
-            match plan.many {
-                true => {
-                    parent.insert(
-                        plan.relation_name.clone(),
-                        Value::List(
-                            related
-                                .into_iter()
-                                .map(|row| Value::object(row.into_map()))
-                                .collect(),
-                        ),
-                    );
-                }
-                false => {
-                    let value = related
-                        .into_iter()
-                        .next()
-                        .map(|row| Value::object(row.into_map()))
-                        .unwrap_or(Value::Null);
-                    parent.insert(plan.relation_name.clone(), value);
-                }
+            if plan.many {
+                parent.insert(
+                    plan.relation_name.clone(),
+                    Value::List(
+                        related
+                            .into_iter()
+                            .map(|row| Value::object(row.into_map()))
+                            .collect(),
+                    ),
+                );
+                continue;
             }
+            let value = related
+                .into_iter()
+                .next()
+                .map(|row| Value::object(row.into_map()))
+                .unwrap_or(Value::Null);
+            parent.insert(plan.relation_name.clone(), value);
         }
     }
 }

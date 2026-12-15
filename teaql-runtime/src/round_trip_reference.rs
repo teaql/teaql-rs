@@ -443,10 +443,9 @@ impl ContextBoundReferenceRuntime {
         if requested_raw && profile == DeploymentProfile::Production {
             return Err(RoundTripReferenceError::configuration());
         }
-        let mode = if requested_raw {
-            ReferenceMode::Raw
-        } else {
-            ReferenceMode::Governed
+        let mode = match requested_raw {
+            true => ReferenceMode::Raw,
+            false => ReferenceMode::Governed,
         };
         // Validate the active key even in diagnostic mode so moving the same
         // assembly to a governed environment cannot reveal a latent key error.
@@ -982,10 +981,9 @@ mod tests {
     ) -> Result<(), RoundTripReferenceError> {
         if principal.subject == "alice" && identity.entity_type == "OrderItem" && identity.id == 42
         {
-            Ok(())
-        } else {
-            Err(RoundTripReferenceError::authorization_required())
+            return Ok(());
         }
+        Err(RoundTripReferenceError::authorization_required())
     }
 
     fn runtime(
@@ -1030,8 +1028,9 @@ mod tests {
         let reference = runtime
             .issue(&alice(), &scope(), identity(), Duration::from_secs(600))
             .unwrap();
-        let ExternalEntityReference::Governed(token) = &reference else {
-            panic!("governed profile must issue a protected token")
+        let token = match &reference {
+            ExternalEntityReference::Governed(token) => token,
+            _ => panic!("governed profile must issue a protected token"),
         };
         assert_eq!(
             token,
@@ -1173,12 +1172,16 @@ mod tests {
             );
         }
 
-        let ExternalEntityReference::Governed(token) = reference else {
-            unreachable!()
+        let token = match reference {
+            ExternalEntityReference::Governed(token) => token,
+            _ => unreachable!(),
         };
         let mut tampered = token.into_bytes();
         let last = tampered.last_mut().unwrap();
-        *last = if *last == b'A' { b'B' } else { b'A' };
+        *last = match *last {
+            b'A' => b'B',
+            _ => b'A',
+        };
         let tampered = ExternalEntityReference::Governed(String::from_utf8(tampered).unwrap());
         assert!(
             runtime
@@ -1446,10 +1449,9 @@ mod tests {
                 && identity.entity_type == "OrderItem"
                 && identity.id == 42
             {
-                Ok(())
-            } else {
-                Err(RoundTripReferenceError::authorization_required())
+                return Ok(());
             }
+            Err(RoundTripReferenceError::authorization_required())
         };
         let runtime = ContextBoundReferenceRuntime::governed(
             DeploymentProfile::Test,
