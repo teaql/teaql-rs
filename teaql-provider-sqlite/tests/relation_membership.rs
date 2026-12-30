@@ -22,6 +22,76 @@ type Executor = SqlDataServiceExecutor<SqliteDialect, SqliteMutationExecutor, Sc
 const PRIVATE_NAME: &str = "MEMBERSHIP-PRIVATE-NAME";
 
 #[test]
+fn relation_statistics_keep_named_group_sources_without_projecting_details() {
+    futures_executor::block_on(async {
+        let context = setup(false).await;
+        let repo = context
+            .entity_data_service::<Executor>("MembershipParent")
+            .unwrap();
+        let query = PurposedSelectQuery::new(
+            SelectQuery::new("MembershipParent")
+                .limit(10)
+                .comment("Group child names and revisions for each parent"),
+            "Verify independent relation breakdowns with named dimensions",
+        );
+        let grouped = |alias: &str, dimension: &str, field: &str| {
+            teaql_core::RelationAggregate::new(
+                "children",
+                alias,
+                SelectQuery::new("MembershipChild")
+                    .project_expr("detail", Expr::column("id"))
+                    .group_by_expr(dimension, Expr::column(field))
+                    .count("n"),
+                false,
+            )
+        };
+        let rows = repo
+            .fetch_smart_list_with_relation_aggregates(
+                &query,
+                &[
+                    grouped("byName", "label", "name"),
+                    grouped("byRevision", "revision", "version"),
+                ],
+            )
+            .await
+            .unwrap();
+        let Some(Value::List(names)) = rows[0].get("byName") else {
+            panic!("missing byName")
+        };
+        assert_eq!(names.len(), 2);
+        for expected in ["first", "second"] {
+            assert!(names.iter().any(|group| {
+                let Value::Object(row) = group else {
+                    return false;
+                };
+                row.len() == 2
+                    && row.get("label").and_then(Value::try_text) == Some(expected)
+                    && row.get("n").and_then(Value::try_i64) == Some(1)
+            }));
+        }
+        let Some(Value::List(revisions)) = rows[0].get("byRevision") else {
+            panic!("missing byRevision")
+        };
+        let [Value::Object(revision)] = revisions.as_slice() else {
+            panic!("expected one revision bucket")
+        };
+        assert_eq!(revision.get("revision").and_then(Value::try_i64), Some(1));
+        assert_eq!(revision.get("n").and_then(Value::try_i64), Some(2));
+        assert_eq!(context.sql_logs().len(), 3);
+
+        // A grouping key must never replace the link used to attach rows.
+        let error = repo
+            .fetch_smart_list_with_relation_aggregates(
+                &query,
+                &[grouped("byChild", "parent_id", "id")],
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("conflicts with relation key"));
+    });
+}
+
+#[test]
 fn nested_population_over_ten_thousand_keeps_detail_and_grouped_statistics() {
     futures_executor::block_on(async {
         let mut context = setup(false).await;

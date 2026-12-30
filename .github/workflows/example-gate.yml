@@ -30,6 +30,7 @@ jobs:
           cargo fetch --locked --manifest-path examples/inheritance-save/rust-app-console/Cargo.toml
           cargo fetch --locked --manifest-path examples/conformance/Cargo.toml
           cargo fetch --locked --manifest-path examples/order-management/rust-app-console/Cargo.toml
+          cargo fetch --locked --manifest-path examples/retail-stats-from/rust-app-console/Cargo.toml
           cargo fetch --locked --manifest-path examples/shared-load-state/rust-app-console/Cargo.toml
           cargo fetch --locked --manifest-path examples/shared-load-state/diesel-reference/Cargo.toml
       - name: Start dedicated S3 example fixture

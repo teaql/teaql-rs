@@ -1,0 +1,27 @@
+<?xml version='1.0' encoding='utf-8'?>
+<root name="retail-insight-service" version="1.0.0" org="example" data_service="sqlite" _module_key="root" cfg_mask_china_mobile="false" model_uuid="3f1c8b21-a372-4d1b-9fd1-1c9184b32561" agent="codex" agent_version="0.180.0-alpha.5.1" llm_provider="openai" llm_model="gpt-6.3-astra" skill_version="2026.10.27.1" teaql_java_version="6.4.1">
+  <retail_group _name="Retail Group" _module="Network" _module_key="network" name="Summit Retail" create_time="createTime()" update_time="updateTime()" />
+  <sales_region _name="Sales Region" _module="Network" _module_key="network" retail_group="retail_group()" region_code="EAST" name="East District" create_time="createTime()" update_time="updateTime()" />
+  <retail_store _name="Retail Store" _module="Network" _module_key="network" sales_region="sales_region()" store_code="SH-001" name="Riverside" floor_sqm="800" create_time="createTime()" update_time="updateTime()" />
+  <member_account _name="Member Account" _module="Network" _module_key="network" retail_group="retail_group()" member_code="MBR-9001" _audit_mask_fields="member_code" create_time="createTime()" update_time="updateTime()" />
+  <product_category _name="Product Category" _module="Catalog" _module_key="catalog" retail_group="retail_group()" name="Outdoor Gear" category_code="GEAR" create_time="createTime()" update_time="updateTime()" />
+  <stock_item _name="Stock Item" _module="Catalog" _module_key="catalog" product_category="product_category()" sku_code="PACK-01" name="Day Pack" create_time="createTime()" update_time="updateTime()" />
+  <sales_channel _name="Sales Channel" _module="Sales" _module_key="sales" retail_group="retail_group()" id="id()" name="string()" code="string()" color="string()" display_order="number()" progress="number()" _constant="true" _identifier="code">
+    <_value id="1001" name="Online" code="ONLINE" color="#156A78" display_order="1" progress="0" />
+    <_value id="1002" name="Counter" code="COUNTER" color="#B75F28" display_order="2" progress="0" />
+  </sales_channel>
+  <order_status _name="Order Status" _module="Sales" _module_key="sales" retail_group="retail_group()" id="id()" name="string()" code="string()" color="string()" display_order="number()" progress="number()" _constant="true" _identifier="code">
+    <_value id="1001" name="Draft" code="DRAFT" color="#687386" display_order="1" progress="0" />
+    <_value id="1002" name="Confirmed" code="CONFIRMED" color="#415DC5" display_order="2" progress="50" />
+    <_value id="1003" name="Paid" code="PAID" color="#11744E" display_order="3" progress="100" />
+    <_value id="1004" name="Cancelled" code="CANCELLED" color="#A04B36" display_order="4" progress="0" />
+  </order_status>
+  <sales_order _name="Sales Order" _module="Sales" _module_key="sales" retail_store="retail_store()" member_account="member_account()" sales_channel="sales_channel()" order_status="order_status()" order_number="SO-20261001-0001" business_date="2026-10-01" currency_code="CNY" total_minor="20000" cost_minor="12000" create_time="createTime()" update_time="updateTime()" />
+  <sales_line _name="Sales Line" _module="Sales" _module_key="sales" sales_order="sales_order()" stock_item="stock_item()" quantity="3" unit_price_minor="1200" discount_minor="600" line_amount_minor="3000" unit_cost_minor="600" create_time="createTime()" update_time="updateTime()" />
+  <refund_status _name="Refund Status" _module="Returns" _module_key="returns" retail_group="retail_group()" id="id()" name="string()" code="string()" color="string()" display_order="number()" progress="number()" _constant="true" _identifier="code">
+    <_value id="1001" name="Requested" code="REQUESTED" color="#687386" display_order="1" progress="0" />
+    <_value id="1002" name="Settled" code="SETTLED" color="#11744E" display_order="2" progress="100" />
+    <_value id="1003" name="Rejected" code="REJECTED" color="#A04B36" display_order="3" progress="0" />
+  </refund_status>
+  <return_credit _name="Return Credit" _module="Returns" _module_key="returns" sales_line="sales_line()" refund_status="refund_status()" credit_number="RC-0001" credit_date="2026-10-15" returned_units="1" refund_minor="3000" recovered_cost_minor="1800" create_time="createTime()" update_time="updateTime()" />
+</root>

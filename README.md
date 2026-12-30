@@ -377,6 +377,7 @@ Request JSON is not allowed to replace those trusted capabilities.
 - [Workspace and provider details](RUNTIME_GUIDE.md#workspace-layout)
 - [SQLite transactions](teaql-provider-sqlite/README.md)
 - [Inherited saves through generated Q and E APIs](examples/inheritance-save/README.md)
+- [Retail analytics with four statsFrom breakdowns per store](examples/retail-stats-from/README.md)
 - [Shared load state](examples/shared-load-state/README.md)
 - [Binary object storage and temporary S3 URLs](examples/object-storage/README.md)
 - [Context-owned HTTP with bounded retries and safe diagnostics](examples/http-resilience/README.md)
