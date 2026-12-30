@@ -719,941 +719,6 @@ impl<
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use teaql_core::{DataType, EntityDescriptor, PropertyDescriptor};
-
-    #[derive(Clone, Copy)]
-    struct TestDialect;
-
-    impl SqlDialect for TestDialect {
-        fn kind(&self) -> crate::DatabaseKind {
-            crate::DatabaseKind::PostgreSql
-        }
-
-        fn quote_ident(&self, ident: &str) -> String {
-            format!("\"{ident}\"")
-        }
-
-        fn placeholder(&self, index: usize) -> String {
-            format!("${index}")
-        }
-    }
-
-    #[derive(Clone, Copy)]
-    struct ArrayTestDialect;
-
-    impl SqlDialect for ArrayTestDialect {
-        fn kind(&self) -> crate::DatabaseKind {
-            crate::DatabaseKind::PostgreSql
-        }
-
-        fn quote_ident(&self, ident: &str) -> String {
-            format!("\"{ident}\"")
-        }
-
-        fn placeholder(&self, index: usize) -> String {
-            format!("${index}")
-        }
-
-        fn large_in_uses_array_param(&self) -> bool {
-            true
-        }
-
-        fn compile_in(
-            &self,
-            entity: &EntityDescriptor,
-            left: &Expr,
-            op: teaql_core::BinaryOp,
-            right: &Expr,
-            params: &mut crate::SqlBindings,
-        ) -> Result<String, SqlCompileError> {
-            if matches!(
-                op,
-                teaql_core::BinaryOp::InLarge | teaql_core::BinaryOp::NotInLarge
-            ) && let Expr::Value(Value::List(values)) = right
-            {
-                let lhs = self.compile_expr(entity, left, params)?;
-                params.push(Value::List(values.clone()));
-                let operator = if op == teaql_core::BinaryOp::InLarge {
-                    "= ANY"
-                } else {
-                    "<> ALL"
-                };
-                return Ok(format!("({lhs} {operator}(${}))", params.len()));
-            }
-            Err(SqlCompileError::InvalidFunctionArguments(
-                "array test dialect only supports large IN".to_owned(),
-            ))
-        }
-    }
-
-    #[derive(Clone, Copy)]
-    struct EmptyTransport;
-
-    impl SqlTransport for EmptyTransport {
-        type Error = std::io::Error;
-
-        async fn fetch_all_compact_sql(
-            &self,
-            _query: &CompiledQuery,
-        ) -> Result<Vec<CompactRow>, Self::Error> {
-            Ok(Vec::new())
-        }
-
-        async fn execute_sql(&self, _query: &CompiledQuery) -> Result<u64, Self::Error> {
-            Ok(0)
-        }
-    }
-
-    #[derive(Clone)]
-    struct RepeatedProbeTransport {
-        calls: Arc<AtomicUsize>,
-        single_calls: Arc<AtomicUsize>,
-    }
-
-    impl SqlTransport for RepeatedProbeTransport {
-        type Error = std::io::Error;
-
-        async fn fetch_all_compact_sql(
-            &self,
-            _query: &CompiledQuery,
-        ) -> Result<Vec<CompactRow>, Self::Error> {
-            self.single_calls.fetch_add(1, Ordering::Relaxed);
-            Ok(Vec::new())
-        }
-
-        async fn fetch_repeated_compact_sql(
-            &self,
-            template: &CompiledQuery,
-            param_index: usize,
-            values: &[Value],
-        ) -> Result<Vec<CompactRow>, Self::Error> {
-            self.calls.fetch_add(1, Ordering::Relaxed);
-            assert_eq!(values, [Value::U64(7), Value::U64(9)]);
-            assert_eq!(template.params[param_index], Value::U64(7));
-            Ok(Vec::new())
-        }
-
-        async fn execute_sql(&self, _query: &CompiledQuery) -> Result<u64, Self::Error> {
-            Ok(0)
-        }
-    }
-
-    #[derive(Clone, Copy)]
-    struct ProbeDialect;
-
-    impl SqlDialect for ProbeDialect {
-        fn kind(&self) -> crate::DatabaseKind {
-            crate::DatabaseKind::Sqlite
-        }
-
-        fn quote_ident(&self, ident: &str) -> String {
-            format!("\"{ident}\"")
-        }
-
-        fn placeholder(&self, _index: usize) -> String {
-            "?".to_owned()
-        }
-
-        fn prefers_small_parent_relation_probes(&self) -> bool {
-            true
-        }
-    }
-
-    #[derive(Clone)]
-    struct CountingSchemaProvider {
-        lookups: Arc<AtomicUsize>,
-    }
-
-    impl teaql_data_service::SchemaProvider for CountingSchemaProvider {
-        fn get_entity(&self, name: &str) -> Option<Arc<EntityDescriptor>> {
-            self.lookups.fetch_add(1, Ordering::Relaxed);
-            (name == "Order").then(|| Arc::new(test_entity()))
-        }
-    }
-
-    fn test_entity() -> EntityDescriptor {
-        EntityDescriptor::new("Order")
-            .property(PropertyDescriptor::new("id", DataType::U64).id().not_null())
-            .property(PropertyDescriptor::new("name", DataType::Text))
-            .audit_mask_fields(vec![])
-    }
-
-    fn query_request(capture_debug_query: bool) -> QueryRequest {
-        QueryRequest {
-            query: SelectQuery::new("Order"),
-            trace_chain: Vec::new(),
-            intent: teaql_core::QueryIntent::new(
-                "verify bounded provider query",
-                "verify provider query behavior",
-            )
-            .unwrap(),
-            capture_debug_query,
-            capture_execution_metadata: true,
-        }
-    }
-
-    #[tokio::test]
-    async fn caches_entity_descriptors_across_executor_clones() {
-        let lookups = Arc::new(AtomicUsize::new(0));
-        let executor = SqlDataServiceExecutor::new(
-            TestDialect,
-            EmptyTransport,
-            CountingSchemaProvider {
-                lookups: lookups.clone(),
-            },
-        );
-
-        let result = executor.query(query_request(false)).await.unwrap();
-        executor.clone().query(query_request(true)).await.unwrap();
-
-        assert_eq!(lookups.load(Ordering::Relaxed), 1);
-        assert!(result.metadata.debug_query.is_none());
-    }
-
-    #[test]
-    fn cached_query_keeps_binding_policies_and_checks_descriptor_identity() {
-        struct CountingDialect(Arc<AtomicUsize>);
-        impl SqlDialect for CountingDialect {
-            fn kind(&self) -> crate::DatabaseKind {
-                crate::DatabaseKind::PostgreSql
-            }
-            fn quote_ident(&self, ident: &str) -> String {
-                TestDialect.quote_ident(ident)
-            }
-            fn placeholder(&self, index: usize) -> String {
-                TestDialect.placeholder(index)
-            }
-            fn compile_select(
-                &self,
-                entity: &EntityDescriptor,
-                query: &SelectQuery,
-            ) -> Result<CompiledQuery, SqlCompileError> {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                TestDialect.compile_select(entity, query)
-            }
-        }
-        use teaql_data_service::SqlParameterLogPolicy::{Masked, Plain};
-        let counter = Arc::new(AtomicUsize::new(0));
-        let dialect = CountingDialect(counter.clone());
-        let cache = RwLock::new(Vec::new());
-        let private = test_entity().audit_mask_fields(vec!["name".into()]);
-        for value in ["first", "second"] {
-            let compiled = compile_select_with_cache(
-                &dialect,
-                &cache,
-                &private,
-                &SelectQuery::new("Order").filter(Expr::eq("name", value)),
-            )
-            .unwrap();
-            assert_eq!(compiled.params, vec![Value::from(value)]);
-            assert_eq!(compiled.log_context.parameter_policies, [Masked]);
-            assert!(compiled.log_context.generated_sql);
-        }
-        assert_eq!(
-            counter.load(Ordering::Relaxed),
-            1,
-            "second call must actually hit cache"
-        );
-        let public = compile_select_with_cache(
-            &dialect,
-            &cache,
-            &test_entity(),
-            &SelectQuery::new("Order").filter(Expr::eq("name", "public")),
-        )
-        .unwrap();
-        assert_eq!(public.log_context.parameter_policies, [Plain]);
-        assert_eq!(counter.load(Ordering::Relaxed), 2);
-    }
-
-    #[test]
-    fn cached_inline_membership_tree_is_current_and_not_retained_by_plan_cache() {
-        struct CountingDialect(Arc<AtomicUsize>);
-        impl SqlDialect for CountingDialect {
-            fn kind(&self) -> crate::DatabaseKind {
-                crate::DatabaseKind::PostgreSql
-            }
-            fn quote_ident(&self, name: &str) -> String {
-                TestDialect.quote_ident(name)
-            }
-            fn placeholder(&self, index: usize) -> String {
-                TestDialect.placeholder(index)
-            }
-            fn compile_select(
-                &self,
-                entity: &EntityDescriptor,
-                query: &SelectQuery,
-            ) -> Result<CompiledQuery, SqlCompileError> {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                TestDialect.compile_select(entity, query)
-            }
-        }
-        let count = Arc::new(AtomicUsize::new(0));
-        let dialect = CountingDialect(count.clone());
-        let cache = RwLock::new(Vec::new());
-        for comment in ["FIRST-INVOCATION", "SECOND-INVOCATION"] {
-            let scope = teaql_core::QueryRequestScope::root(
-                "Order",
-                teaql_core::QueryIntent::new(comment, "Check cache isolation").unwrap(),
-            );
-            let child_scope = scope.derive_child("Order", Some(comment)).unwrap();
-            let child = SelectQuery::new("Order")
-                .project("id")
-                .limit(5)
-                .with_request_scope(child_scope);
-            let query = SelectQuery::new("Order")
-                .filter(Expr::in_subquery("id", test_entity(), child, "id"))
-                .with_request_scope(scope);
-            let compiled =
-                compile_select_with_cache(&dialect, &cache, &test_entity(), &query).unwrap();
-            let nodes = compiled.log_context.request_tree.as_deref().unwrap();
-            assert_eq!(nodes.len(), 3);
-            assert_eq!(nodes[1].detail, comment);
-            assert_eq!(nodes[2].detail, comment);
-            let cached = cache.read().unwrap();
-            assert_eq!(cached.len(), 1);
-            assert!(cached[0].3.request_tree.is_none());
-            assert!(cached[0].1.request_scope().is_none());
-            if let Some(Expr::SubQuery { query, .. }) = &cached[0].1.filter {
-                assert!(query.request_scope().is_none());
-                assert!(query.comment.is_none());
-            } else {
-                panic!("cache lost membership shape");
-            }
-        }
-        assert_eq!(
-            count.load(Ordering::Relaxed),
-            1,
-            "must exercise a real cache hit"
-        );
-    }
-
-    #[tokio::test]
-    async fn batch_metadata_keeps_each_statement_and_its_numbered_bindings() {
-        let executor = SqlDataServiceExecutor::new(
-            TestDialect,
-            EmptyTransport,
-            CountingSchemaProvider {
-                lookups: Arc::new(AtomicUsize::new(0)),
-            },
-        );
-        let result = executor
-            .mutate(
-                teaql_data_service::MutationCommand::Batch(vec![
-                    teaql_data_service::MutationCommand::Insert(
-                        teaql_core::InsertCommand::new("Order").value("name", "first"),
-                    )
-                    .request("audited provider conformance test")
-                    .unwrap(),
-                    teaql_data_service::MutationCommand::Insert(
-                        teaql_core::InsertCommand::new("Order").value("name", "second"),
-                    )
-                    .request("audited provider conformance test")
-                    .unwrap(),
-                ])
-                .request("audited provider conformance test")
-                .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(result.metadata.statements.len(), 2);
-        for (child, value) in result.metadata.statements.iter().zip(["first", "second"]) {
-            assert_eq!(child.params, [Value::from(value)]);
-            assert!(child.parameterized_query.as_ref().unwrap().contains("$1"));
-            assert_eq!(
-                child.sql_log.parameter_policies,
-                [teaql_data_service::SqlParameterLogPolicy::Plain]
-            );
-            assert!(child.debug_query.is_none());
-        }
-    }
-
-    #[tokio::test]
-    async fn skips_execution_metadata_when_caller_will_discard_it() {
-        let executor = SqlDataServiceExecutor::new(
-            TestDialect,
-            EmptyTransport,
-            CountingSchemaProvider {
-                lookups: Arc::new(AtomicUsize::new(0)),
-            },
-        );
-        let mut request = query_request(false);
-        request.capture_execution_metadata = false;
-
-        let result = executor.query(request).await.unwrap();
-
-        assert!(result.metadata.backend.is_empty());
-        assert_eq!(result.metadata.started_at, SystemTime::UNIX_EPOCH);
-        assert!(result.metadata.parameterized_query.is_none());
-        assert!(result.metadata.params.is_empty());
-        assert!(result.metadata.trace_chain.is_empty());
-    }
-
-    #[tokio::test]
-    async fn sql_executor_never_eagerly_expands_private_values_even_when_diagnostics_requested() {
-        let executor = SqlDataServiceExecutor::new(
-            TestDialect,
-            EmptyTransport,
-            CountingSchemaProvider {
-                lookups: Arc::new(AtomicUsize::new(0)),
-            },
-        );
-        let mut request = query_request(true);
-        request.query = request
-            .query
-            .filter(Expr::eq("name", "PRIVATE-BINDING-CANARY"));
-        let result = executor.query(request).await.unwrap();
-        assert!(result.metadata.debug_query.is_none());
-        assert!(
-            !result
-                .metadata
-                .parameterized_query
-                .as_ref()
-                .unwrap()
-                .contains("PRIVATE-BINDING-CANARY")
-        );
-        assert_eq!(
-            result.metadata.params,
-            vec![Value::from("PRIVATE-BINDING-CANARY")]
-        );
-        let inserted = executor
-            .mutate(
-                teaql_data_service::MutationCommand::Insert(
-                    teaql_core::InsertCommand::new("Order").value("name", "PRIVATE-BINDING-CANARY"),
-                )
-                .request("audited provider conformance test")
-                .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert!(inserted.metadata.debug_query.is_none());
-        assert_eq!(
-            inserted.metadata.params,
-            vec![Value::from("PRIVATE-BINDING-CANARY")]
-        );
-    }
-
-    #[tokio::test]
-    async fn ordinary_sql_query_future_keeps_partition_probe_state_out_of_frame() {
-        let lookups = Arc::new(AtomicUsize::new(0));
-        let repeated = Arc::new(AtomicUsize::new(0));
-        let singles = Arc::new(AtomicUsize::new(0));
-        let executor = SqlDataServiceExecutor::new(
-            ProbeDialect,
-            RepeatedProbeTransport {
-                calls: repeated.clone(),
-                single_calls: singles.clone(),
-            },
-            CountingSchemaProvider {
-                lookups: lookups.clone(),
-            },
-        );
-        let mut request = query_request(false);
-        request.capture_execution_metadata = false;
-        request.query = request
-            .query
-            .limit(1)
-            .comment("what: ordinary SQL future size");
-        let future = executor.query(request);
-        let bytes = std::mem::size_of_val(&future);
-        println!("ORDINARY_SQL_QUERY_FRAME_BYTES={bytes}");
-        assert!(
-            // Exact Decimal result normalization retains one descriptor
-            // reference; the partition-probe buffers must still stay out.
-            bytes <= 4624,
-            "ordinary SQL future retains partition-probe state: {bytes}"
-        );
-        assert_eq!(
-            lookups.load(Ordering::Relaxed),
-            0,
-            "unpolled query must not execute"
-        );
-        assert_eq!(singles.load(Ordering::Relaxed), 0);
-        future.await.unwrap();
-        assert_eq!(lookups.load(Ordering::Relaxed), 1);
-        assert_eq!(singles.load(Ordering::Relaxed), 1);
-        assert_eq!(repeated.load(Ordering::Relaxed), 0);
-    }
-
-    #[tokio::test]
-    async fn partition_probe_fallback_keeps_identical_single_and_explicit_policy_queries() {
-        for (values, threshold) in [
-            (vec![Value::U64(7), Value::U64(7)], None),
-            (vec![Value::U64(7)], None),
-            (vec![Value::U64(7), Value::U64(9)], Some(32)),
-        ] {
-            let calls = Arc::new(AtomicUsize::new(0));
-            let singles = Arc::new(AtomicUsize::new(0));
-            let executor = SqlDataServiceExecutor::new(
-                ProbeDialect,
-                RepeatedProbeTransport {
-                    calls: calls.clone(),
-                    single_calls: singles.clone(),
-                },
-                CountingSchemaProvider {
-                    lookups: Arc::new(AtomicUsize::new(0)),
-                },
-            );
-            let mut request = query_request(false);
-            request.capture_execution_metadata = false;
-            request.query = request
-                .query
-                .filter(Expr::in_list("id", values))
-                .order_desc("id")
-                .limit(1)
-                .partition_by("id");
-            request.query.top_n_probe_parent_threshold = threshold;
-            assert!(executor.query(request).await.unwrap().rows.is_empty());
-            assert_eq!(calls.load(Ordering::Relaxed), 0);
-            assert_eq!(singles.load(Ordering::Relaxed), 1);
-        }
-    }
-
-    #[tokio::test]
-    async fn topn_004_011_sqlite_reuses_one_repeated_probe_boundary() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let single_calls = Arc::new(AtomicUsize::new(0));
-        let executor = SqlDataServiceExecutor::new(
-            ProbeDialect,
-            RepeatedProbeTransport {
-                calls: calls.clone(),
-                single_calls: single_calls.clone(),
-            },
-            CountingSchemaProvider {
-                lookups: Arc::new(AtomicUsize::new(0)),
-            },
-        );
-        let mut request = query_request(false);
-        request.capture_execution_metadata = false;
-        request.query = request
-            .query
-            .filter(Expr::in_list("id", [Value::U64(7), Value::U64(9)]))
-            .order_desc("id")
-            .limit(1)
-            .partition_by("id");
-
-        let result = executor.query(request).await.unwrap();
-
-        assert!(result.rows.is_empty());
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert_eq!(single_calls.load(Ordering::Relaxed), 0);
-        assert_eq!(result.metadata.started_at, SystemTime::UNIX_EPOCH);
-    }
-
-    #[tokio::test]
-    async fn keeps_partition_query_observable_when_metadata_is_enabled() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let single_calls = Arc::new(AtomicUsize::new(0));
-        let executor = SqlDataServiceExecutor::new(
-            ProbeDialect,
-            RepeatedProbeTransport {
-                calls: calls.clone(),
-                single_calls: single_calls.clone(),
-            },
-            CountingSchemaProvider {
-                lookups: Arc::new(AtomicUsize::new(0)),
-            },
-        );
-        let mut request = query_request(false);
-        request.query = request
-            .query
-            .filter(Expr::in_list("id", [Value::U64(7), Value::U64(9)]))
-            .order_desc("id")
-            .limit(1)
-            .partition_by("id");
-
-        executor.query(request).await.unwrap();
-
-        assert_eq!(calls.load(Ordering::Relaxed), 0);
-        assert_eq!(single_calls.load(Ordering::Relaxed), 1);
-    }
-
-    #[tokio::test]
-    async fn topn_001_explicit_zero_threshold_forces_window_for_probe_provider() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let single_calls = Arc::new(AtomicUsize::new(0));
-        let executor = SqlDataServiceExecutor::new(
-            ProbeDialect,
-            RepeatedProbeTransport {
-                calls: calls.clone(),
-                single_calls: single_calls.clone(),
-            },
-            CountingSchemaProvider {
-                lookups: Arc::new(AtomicUsize::new(0)),
-            },
-        );
-        let mut request = query_request(false);
-        request.capture_execution_metadata = false;
-        request.query = request
-            .query
-            .filter(Expr::in_list("id", [Value::U64(7), Value::U64(9)]))
-            .order_desc("id")
-            .limit(1)
-            .partition_by("id")
-            .top_n_probe_parent_threshold(0);
-
-        executor.query(request).await.unwrap();
-
-        assert_eq!(calls.load(Ordering::Relaxed), 0);
-        assert_eq!(single_calls.load(Ordering::Relaxed), 1);
-    }
-
-    #[test]
-    fn topn_007_probe_rewrites_only_partition_membership_filter() {
-        let policy = Expr::eq("tenant_id", 7_u64);
-        let visibility = Expr::gt("version", 0_i64);
-        let business = Expr::eq("status", "ACTIVE");
-        let query = SelectQuery::new("Order")
-            .filter(Expr::and([
-                Expr::in_list("owner_id", [Value::U64(11), Value::U64(12)]),
-                policy.clone(),
-                visibility.clone(),
-                business.clone(),
-            ]))
-            .order_desc("id")
-            .limit(3)
-            .partition_by("owner_id");
-
-        let probe = scalar_partition_probe_query(&query, Value::U64(11)).unwrap();
-        let expected = Expr::and([Expr::eq("owner_id", 11_u64), policy, visibility, business]);
-
-        assert_eq!(probe.filter, Some(expected));
-        assert!(probe.partition_by.is_none());
-        assert_eq!(probe.order_by, query.order_by);
-        assert_eq!(probe.slice, query.slice);
-    }
-
-    #[tokio::test]
-    async fn cached_select_plan_rebinds_values_and_separates_in_list_lengths() {
-        let lookups = Arc::new(AtomicUsize::new(0));
-        let executor = SqlDataServiceExecutor::new(
-            TestDialect,
-            EmptyTransport,
-            CountingSchemaProvider { lookups },
-        );
-        let request = |filter| QueryRequest {
-            query: SelectQuery::new("Order").filter(filter),
-            trace_chain: Vec::new(),
-            intent: teaql_core::QueryIntent::new(
-                "verify bounded provider query",
-                "verify provider query behavior",
-            )
-            .unwrap(),
-            capture_debug_query: false,
-            capture_execution_metadata: true,
-        };
-
-        let first = executor
-            .query(request(Expr::eq("id", 7_u64)))
-            .await
-            .unwrap();
-        let second = executor
-            .query(request(Expr::eq("id", 9_u64)))
-            .await
-            .unwrap();
-        assert_eq!(
-            first.metadata.parameterized_query,
-            second.metadata.parameterized_query
-        );
-        assert_eq!(first.metadata.params, vec![Value::U64(7)]);
-        assert_eq!(second.metadata.params, vec![Value::U64(9)]);
-
-        let short = executor
-            .query(request(Expr::in_list("id", [Value::U64(1), Value::U64(2)])))
-            .await
-            .unwrap();
-        let long = executor
-            .query(request(Expr::in_list(
-                "id",
-                [Value::U64(1), Value::U64(2), Value::U64(3)],
-            )))
-            .await
-            .unwrap();
-        assert_ne!(
-            short.metadata.parameterized_query,
-            long.metadata.parameterized_query
-        );
-        assert_eq!(short.metadata.params.len(), 2);
-        assert_eq!(long.metadata.params.len(), 3);
-    }
-
-    #[test]
-    fn cached_like_plan_rebinds_originals_across_all_expression_positions() {
-        let entity = test_entity().audit_mask_fields(vec!["name".into()]);
-        let cache = RwLock::new(Vec::new());
-        for prefix in ["FIRST-SECRET", "SECOND-SECRET"] {
-            let query = SelectQuery::new("Order")
-                .project_expr("public", Expr::value(format!("PLAIN-{prefix}")))
-                .filter(Expr::and([
-                    Expr::contain("name", format!("{prefix}-FILTER")),
-                    Expr::in_list("id", [Value::U64(1), Value::U64(2)]),
-                    Expr::in_subquery(
-                        "id",
-                        entity.clone(),
-                        SelectQuery::new("Order")
-                            .filter(Expr::begin_with("name", format!("{prefix}-SUBQUERY"))),
-                        "id",
-                    ),
-                ]))
-                .having(Expr::not_end_with("name", format!("{prefix}-HAVING")))
-                .order_by(teaql_core::OrderBy::asc_expr(Expr::end_with(
-                    "name",
-                    format!("{prefix}-ORDER"),
-                )));
-            let actual = compile_select_with_cache(&TestDialect, &cache, &entity, &query).unwrap();
-            assert_eq!(actual, TestDialect.compile_select(&entity, &query).unwrap());
-            let mut secrets = Vec::new();
-            actual
-                .log_context
-                .intent_redactions
-                .extend_secrets(false, &mut secrets);
-            for suffix in ["FILTER", "SUBQUERY", "HAVING", "ORDER"] {
-                assert!(secrets.contains(&format!("{prefix}-{suffix}")));
-            }
-            assert!(secrets.iter().all(|secret| secret.starts_with(prefix)));
-            let plans = cache.read().unwrap();
-            assert_eq!(plans.len(), 1, "same shape must reuse its plan");
-            assert!(plans[0].3.intent_redactions.is_empty());
-            assert!(!format!("{:?}", plans[0].1).contains("SECRET"));
-        }
-    }
-
-    #[test]
-    fn cached_partition_having_rebinds_numeric_and_private_like_operands() {
-        struct CountingDialect(Arc<AtomicUsize>);
-        impl SqlDialect for CountingDialect {
-            fn kind(&self) -> crate::DatabaseKind {
-                TestDialect.kind()
-            }
-            fn quote_ident(&self, ident: &str) -> String {
-                TestDialect.quote_ident(ident)
-            }
-            fn placeholder(&self, index: usize) -> String {
-                TestDialect.placeholder(index)
-            }
-            fn compile_select(
-                &self,
-                entity: &EntityDescriptor,
-                query: &SelectQuery,
-            ) -> Result<CompiledQuery, SqlCompileError> {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                TestDialect.compile_select(entity, query)
-            }
-        }
-
-        let entity = test_entity().audit_mask_fields(vec!["name".into()]);
-        let compilations = Arc::new(AtomicUsize::new(0));
-        let dialect = CountingDialect(compilations.clone());
-        let cache = RwLock::new(Vec::new());
-        for (number, original) in [(1_i64, "FIRST-SECRET"), (11, "SECOND-SECRET")] {
-            let query = SelectQuery::new("Order")
-                .project_expr("marker", Expr::value(number))
-                .project_expr("sortMarker", Expr::value(number + 3))
-                .filter(Expr::gt("id", number + 1))
-                .search_with_text(format!("SEARCH-{number}"))
-                .group_by("id")
-                .group_by("name")
-                .count("n")
-                .having(Expr::and([
-                    Expr::binary(
-                        Expr::count_all(),
-                        teaql_core::BinaryOp::Gt,
-                        Expr::value(number + 2),
-                    ),
-                    Expr::contain("name", original),
-                ]))
-                .order_by(teaql_core::OrderBy::asc_expr(Expr::value(number + 3)))
-                .page(0, 10)
-                .partition_by("id");
-            let fresh = TestDialect.compile_select(&entity, &query).unwrap();
-            assert!(fresh.sql.contains("ROW_NUMBER() OVER (PARTITION BY \"id\""));
-            assert!(fresh.sql.contains(" GROUP BY "));
-            assert!(fresh.sql.contains(" HAVING "));
-            assert_eq!(
-                fresh.params,
-                vec![
-                    Value::I64(number),
-                    Value::I64(number + 3),
-                    Value::I64(number + 3),
-                    Value::I64(number + 1),
-                    Value::from(format!("%SEARCH-{number}%")),
-                    Value::I64(number + 2),
-                    Value::from(format!("%{original}%")),
-                ],
-                "projection, window order, WHERE, search, then HAVING bindings"
-            );
-            let cached = compile_select_with_cache(&dialect, &cache, &entity, &query).unwrap();
-            assert_eq!(
-                cached, fresh,
-                "cold/warm plans must match fresh compilation"
-            );
-            assert_eq!(compilations.load(Ordering::Relaxed), 1, "warm cache hit");
-            let mut secrets = Vec::new();
-            cached
-                .log_context
-                .intent_redactions
-                .extend_secrets(false, &mut secrets);
-            assert_eq!(secrets, [original]);
-            let plans = cache.read().unwrap();
-            assert_eq!(plans.len(), 1);
-            assert!(plans[0].3.intent_redactions.is_empty());
-            assert!(!format!("{:?}", plans[0].1).contains("SECRET"));
-        }
-    }
-
-    #[tokio::test]
-    async fn cached_select_plan_rebinds_large_in_as_one_array_parameter() {
-        let executor = SqlDataServiceExecutor::new(
-            ArrayTestDialect,
-            EmptyTransport,
-            CountingSchemaProvider {
-                lookups: Arc::new(AtomicUsize::new(0)),
-            },
-        );
-        let request = |values: Vec<Value>| QueryRequest {
-            query: SelectQuery::new("Order").filter(Expr::in_list("id", values)),
-            trace_chain: Vec::new(),
-            intent: teaql_core::QueryIntent::new(
-                "verify bounded provider query",
-                "verify provider query behavior",
-            )
-            .unwrap(),
-            capture_debug_query: false,
-            capture_execution_metadata: true,
-        };
-        let first_values = (1_u64..=21).map(Value::from).collect::<Vec<_>>();
-        let second_values = (101_u64..=121).map(Value::from).collect::<Vec<_>>();
-
-        let first = executor.query(request(first_values.clone())).await.unwrap();
-        let second = executor
-            .query(request(second_values.clone()))
-            .await
-            .unwrap();
-
-        assert_eq!(
-            first.metadata.parameterized_query,
-            second.metadata.parameterized_query
-        );
-        assert_eq!(first.metadata.params, vec![Value::List(first_values)]);
-        assert_eq!(second.metadata.params, vec![Value::List(second_values)]);
-    }
-
-    #[tokio::test]
-    async fn cached_select_plan_preserves_parameter_order_for_supported_query_shapes() {
-        let executor = SqlDataServiceExecutor::new(
-            TestDialect,
-            EmptyTransport,
-            CountingSchemaProvider {
-                lookups: Arc::new(AtomicUsize::new(0)),
-            },
-        );
-
-        async fn assert_rebound(
-            executor: &SqlDataServiceExecutor<TestDialect, EmptyTransport, CountingSchemaProvider>,
-            warm: SelectQuery,
-            current: SelectQuery,
-        ) {
-            let request = |query| QueryRequest {
-                query,
-                trace_chain: Vec::new(),
-                intent: teaql_core::QueryIntent::new(
-                    "verify bounded provider query",
-                    "verify provider query behavior",
-                )
-                .unwrap(),
-                capture_debug_query: false,
-                capture_execution_metadata: true,
-            };
-            executor.query(request(warm)).await.unwrap();
-            let actual = executor.query(request(current.clone())).await.unwrap();
-            let expected = TestDialect
-                .compile_select(&test_entity(), &current)
-                .unwrap();
-            assert_eq!(actual.metadata.parameterized_query, Some(expected.sql));
-            assert_eq!(actual.metadata.params, expected.params);
-        }
-
-        assert_rebound(
-            &executor,
-            SelectQuery::new("Order").search_with_text("first"),
-            SelectQuery::new("Order").search_with_text("second"),
-        )
-        .await;
-        assert_rebound(
-            &executor,
-            SelectQuery::new("Order")
-                .project_expr("marker", Expr::value(1_i64))
-                .filter(Expr::eq("id", 2_u64))
-                .having(Expr::gt("id", 3_u64))
-                .order_by(teaql_core::OrderBy::asc_expr(Expr::value(4_i64))),
-            SelectQuery::new("Order")
-                .project_expr("marker", Expr::value(11_i64))
-                .filter(Expr::eq("id", 12_u64))
-                .having(Expr::gt("id", 13_u64))
-                .order_by(teaql_core::OrderBy::asc_expr(Expr::value(14_i64))),
-        )
-        .await;
-        assert_rebound(
-            &executor,
-            SelectQuery::new("Order")
-                .filter(Expr::eq("id", 1_u64))
-                .order_by(teaql_core::OrderBy::asc_expr(Expr::value(2_i64)))
-                .page(0, 10)
-                .partition_by("name"),
-            SelectQuery::new("Order")
-                .filter(Expr::eq("id", 3_u64))
-                .order_by(teaql_core::OrderBy::asc_expr(Expr::value(4_i64)))
-                .page(0, 10)
-                .partition_by("name"),
-        )
-        .await;
-        assert_rebound(
-            &executor,
-            SelectQuery::new("Order").filter(Expr::in_subquery(
-                "id",
-                test_entity(),
-                SelectQuery::new("Order").filter(Expr::gt("id", 20_u64)),
-                "id",
-            )),
-            SelectQuery::new("Order").filter(Expr::in_subquery(
-                "id",
-                test_entity(),
-                SelectQuery::new("Order").filter(Expr::gt("id", 30_u64)),
-                "id",
-            )),
-        )
-        .await;
-    }
-
-    #[test]
-    fn having_alias_recompilation_preserves_current_expanded_operands() {
-        let cache = RwLock::new(Vec::new());
-        for (marker, threshold) in [(7_i64, 2_i64), (13, 5)] {
-            let query = SelectQuery::new("Order")
-                .group_by("name")
-                .project_expr("marker", Expr::sum_expr(Expr::value(marker)))
-                .having(Expr::gt("marker", threshold));
-            let actual =
-                compile_select_with_cache(&TestDialect, &cache, &test_entity(), &query).unwrap();
-            let fresh = TestDialect.compile_select(&test_entity(), &query).unwrap();
-            assert_eq!(actual, fresh);
-            assert_eq!(
-                actual.params,
-                [
-                    Value::I64(marker),
-                    Value::I64(marker),
-                    Value::I64(threshold)
-                ]
-            );
-        }
-        // No original-AST parameter layout is admitted for expanded aliases.
-        assert!(cache.read().unwrap().is_empty());
-    }
-}
-
 impl<
     D: SqlDialect + Send + Sync,
     T: SqlTransport + Send + Sync,
@@ -2708,5 +1773,940 @@ impl<
                 Err(SqlExecutorError::Compile(error))
             })),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use teaql_core::{DataType, EntityDescriptor, PropertyDescriptor};
+
+    #[derive(Clone, Copy)]
+    struct TestDialect;
+
+    impl SqlDialect for TestDialect {
+        fn kind(&self) -> crate::DatabaseKind {
+            crate::DatabaseKind::PostgreSql
+        }
+
+        fn quote_ident(&self, ident: &str) -> String {
+            format!("\"{ident}\"")
+        }
+
+        fn placeholder(&self, index: usize) -> String {
+            format!("${index}")
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct ArrayTestDialect;
+
+    impl SqlDialect for ArrayTestDialect {
+        fn kind(&self) -> crate::DatabaseKind {
+            crate::DatabaseKind::PostgreSql
+        }
+
+        fn quote_ident(&self, ident: &str) -> String {
+            format!("\"{ident}\"")
+        }
+
+        fn placeholder(&self, index: usize) -> String {
+            format!("${index}")
+        }
+
+        fn large_in_uses_array_param(&self) -> bool {
+            true
+        }
+
+        fn compile_in(
+            &self,
+            entity: &EntityDescriptor,
+            left: &Expr,
+            op: teaql_core::BinaryOp,
+            right: &Expr,
+            params: &mut crate::SqlBindings,
+        ) -> Result<String, SqlCompileError> {
+            if matches!(
+                op,
+                teaql_core::BinaryOp::InLarge | teaql_core::BinaryOp::NotInLarge
+            ) && let Expr::Value(Value::List(values)) = right
+            {
+                let lhs = self.compile_expr(entity, left, params)?;
+                params.push(Value::List(values.clone()));
+                let operator = if op == teaql_core::BinaryOp::InLarge {
+                    "= ANY"
+                } else {
+                    "<> ALL"
+                };
+                return Ok(format!("({lhs} {operator}(${}))", params.len()));
+            }
+            Err(SqlCompileError::InvalidFunctionArguments(
+                "array test dialect only supports large IN".to_owned(),
+            ))
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct EmptyTransport;
+
+    impl SqlTransport for EmptyTransport {
+        type Error = std::io::Error;
+
+        async fn fetch_all_compact_sql(
+            &self,
+            _query: &CompiledQuery,
+        ) -> Result<Vec<CompactRow>, Self::Error> {
+            Ok(Vec::new())
+        }
+
+        async fn execute_sql(&self, _query: &CompiledQuery) -> Result<u64, Self::Error> {
+            Ok(0)
+        }
+    }
+
+    #[derive(Clone)]
+    struct RepeatedProbeTransport {
+        calls: Arc<AtomicUsize>,
+        single_calls: Arc<AtomicUsize>,
+    }
+
+    impl SqlTransport for RepeatedProbeTransport {
+        type Error = std::io::Error;
+
+        async fn fetch_all_compact_sql(
+            &self,
+            _query: &CompiledQuery,
+        ) -> Result<Vec<CompactRow>, Self::Error> {
+            self.single_calls.fetch_add(1, Ordering::Relaxed);
+            Ok(Vec::new())
+        }
+
+        async fn fetch_repeated_compact_sql(
+            &self,
+            template: &CompiledQuery,
+            param_index: usize,
+            values: &[Value],
+        ) -> Result<Vec<CompactRow>, Self::Error> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(values, [Value::U64(7), Value::U64(9)]);
+            assert_eq!(template.params[param_index], Value::U64(7));
+            Ok(Vec::new())
+        }
+
+        async fn execute_sql(&self, _query: &CompiledQuery) -> Result<u64, Self::Error> {
+            Ok(0)
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct ProbeDialect;
+
+    impl SqlDialect for ProbeDialect {
+        fn kind(&self) -> crate::DatabaseKind {
+            crate::DatabaseKind::Sqlite
+        }
+
+        fn quote_ident(&self, ident: &str) -> String {
+            format!("\"{ident}\"")
+        }
+
+        fn placeholder(&self, _index: usize) -> String {
+            "?".to_owned()
+        }
+
+        fn prefers_small_parent_relation_probes(&self) -> bool {
+            true
+        }
+    }
+
+    #[derive(Clone)]
+    struct CountingSchemaProvider {
+        lookups: Arc<AtomicUsize>,
+    }
+
+    impl teaql_data_service::SchemaProvider for CountingSchemaProvider {
+        fn get_entity(&self, name: &str) -> Option<Arc<EntityDescriptor>> {
+            self.lookups.fetch_add(1, Ordering::Relaxed);
+            (name == "Order").then(|| Arc::new(test_entity()))
+        }
+    }
+
+    fn test_entity() -> EntityDescriptor {
+        EntityDescriptor::new("Order")
+            .property(PropertyDescriptor::new("id", DataType::U64).id().not_null())
+            .property(PropertyDescriptor::new("name", DataType::Text))
+            .audit_mask_fields(vec![])
+    }
+
+    fn query_request(capture_debug_query: bool) -> QueryRequest {
+        QueryRequest {
+            query: SelectQuery::new("Order"),
+            trace_chain: Vec::new(),
+            intent: teaql_core::QueryIntent::new(
+                "verify bounded provider query",
+                "verify provider query behavior",
+            )
+            .unwrap(),
+            capture_debug_query,
+            capture_execution_metadata: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn caches_entity_descriptors_across_executor_clones() {
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let executor = SqlDataServiceExecutor::new(
+            TestDialect,
+            EmptyTransport,
+            CountingSchemaProvider {
+                lookups: lookups.clone(),
+            },
+        );
+
+        let result = executor.query(query_request(false)).await.unwrap();
+        executor.clone().query(query_request(true)).await.unwrap();
+
+        assert_eq!(lookups.load(Ordering::Relaxed), 1);
+        assert!(result.metadata.debug_query.is_none());
+    }
+
+    #[test]
+    fn cached_query_keeps_binding_policies_and_checks_descriptor_identity() {
+        struct CountingDialect(Arc<AtomicUsize>);
+        impl SqlDialect for CountingDialect {
+            fn kind(&self) -> crate::DatabaseKind {
+                crate::DatabaseKind::PostgreSql
+            }
+            fn quote_ident(&self, ident: &str) -> String {
+                TestDialect.quote_ident(ident)
+            }
+            fn placeholder(&self, index: usize) -> String {
+                TestDialect.placeholder(index)
+            }
+            fn compile_select(
+                &self,
+                entity: &EntityDescriptor,
+                query: &SelectQuery,
+            ) -> Result<CompiledQuery, SqlCompileError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                TestDialect.compile_select(entity, query)
+            }
+        }
+        use teaql_data_service::SqlParameterLogPolicy::{Masked, Plain};
+        let counter = Arc::new(AtomicUsize::new(0));
+        let dialect = CountingDialect(counter.clone());
+        let cache = RwLock::new(Vec::new());
+        let private = test_entity().audit_mask_fields(vec!["name".into()]);
+        for value in ["first", "second"] {
+            let compiled = compile_select_with_cache(
+                &dialect,
+                &cache,
+                &private,
+                &SelectQuery::new("Order").filter(Expr::eq("name", value)),
+            )
+            .unwrap();
+            assert_eq!(compiled.params, vec![Value::from(value)]);
+            assert_eq!(compiled.log_context.parameter_policies, [Masked]);
+            assert!(compiled.log_context.generated_sql);
+        }
+        assert_eq!(
+            counter.load(Ordering::Relaxed),
+            1,
+            "second call must actually hit cache"
+        );
+        let public = compile_select_with_cache(
+            &dialect,
+            &cache,
+            &test_entity(),
+            &SelectQuery::new("Order").filter(Expr::eq("name", "public")),
+        )
+        .unwrap();
+        assert_eq!(public.log_context.parameter_policies, [Plain]);
+        assert_eq!(counter.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn cached_inline_membership_tree_is_current_and_not_retained_by_plan_cache() {
+        struct CountingDialect(Arc<AtomicUsize>);
+        impl SqlDialect for CountingDialect {
+            fn kind(&self) -> crate::DatabaseKind {
+                crate::DatabaseKind::PostgreSql
+            }
+            fn quote_ident(&self, name: &str) -> String {
+                TestDialect.quote_ident(name)
+            }
+            fn placeholder(&self, index: usize) -> String {
+                TestDialect.placeholder(index)
+            }
+            fn compile_select(
+                &self,
+                entity: &EntityDescriptor,
+                query: &SelectQuery,
+            ) -> Result<CompiledQuery, SqlCompileError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                TestDialect.compile_select(entity, query)
+            }
+        }
+        let count = Arc::new(AtomicUsize::new(0));
+        let dialect = CountingDialect(count.clone());
+        let cache = RwLock::new(Vec::new());
+        for comment in ["FIRST-INVOCATION", "SECOND-INVOCATION"] {
+            let scope = teaql_core::QueryRequestScope::root(
+                "Order",
+                teaql_core::QueryIntent::new(comment, "Check cache isolation").unwrap(),
+            );
+            let child_scope = scope.derive_child("Order", Some(comment)).unwrap();
+            let child = SelectQuery::new("Order")
+                .project("id")
+                .limit(5)
+                .with_request_scope(child_scope);
+            let query = SelectQuery::new("Order")
+                .filter(Expr::in_subquery("id", test_entity(), child, "id"))
+                .with_request_scope(scope);
+            let compiled =
+                compile_select_with_cache(&dialect, &cache, &test_entity(), &query).unwrap();
+            let nodes = compiled.log_context.request_tree.as_deref().unwrap();
+            assert_eq!(nodes.len(), 3);
+            assert_eq!(nodes[1].detail, comment);
+            assert_eq!(nodes[2].detail, comment);
+            let cached = cache.read().unwrap();
+            assert_eq!(cached.len(), 1);
+            assert!(cached[0].3.request_tree.is_none());
+            assert!(cached[0].1.request_scope().is_none());
+            if let Some(Expr::SubQuery { query, .. }) = &cached[0].1.filter {
+                assert!(query.request_scope().is_none());
+                assert!(query.comment.is_none());
+            } else {
+                panic!("cache lost membership shape");
+            }
+        }
+        assert_eq!(
+            count.load(Ordering::Relaxed),
+            1,
+            "must exercise a real cache hit"
+        );
+    }
+
+    #[tokio::test]
+    async fn batch_metadata_keeps_each_statement_and_its_numbered_bindings() {
+        let executor = SqlDataServiceExecutor::new(
+            TestDialect,
+            EmptyTransport,
+            CountingSchemaProvider {
+                lookups: Arc::new(AtomicUsize::new(0)),
+            },
+        );
+        let result = executor
+            .mutate(
+                teaql_data_service::MutationCommand::Batch(vec![
+                    teaql_data_service::MutationCommand::Insert(
+                        teaql_core::InsertCommand::new("Order").value("name", "first"),
+                    )
+                    .request("audited provider conformance test")
+                    .unwrap(),
+                    teaql_data_service::MutationCommand::Insert(
+                        teaql_core::InsertCommand::new("Order").value("name", "second"),
+                    )
+                    .request("audited provider conformance test")
+                    .unwrap(),
+                ])
+                .request("audited provider conformance test")
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.metadata.statements.len(), 2);
+        for (child, value) in result.metadata.statements.iter().zip(["first", "second"]) {
+            assert_eq!(child.params, [Value::from(value)]);
+            assert!(child.parameterized_query.as_ref().unwrap().contains("$1"));
+            assert_eq!(
+                child.sql_log.parameter_policies,
+                [teaql_data_service::SqlParameterLogPolicy::Plain]
+            );
+            assert!(child.debug_query.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn skips_execution_metadata_when_caller_will_discard_it() {
+        let executor = SqlDataServiceExecutor::new(
+            TestDialect,
+            EmptyTransport,
+            CountingSchemaProvider {
+                lookups: Arc::new(AtomicUsize::new(0)),
+            },
+        );
+        let mut request = query_request(false);
+        request.capture_execution_metadata = false;
+
+        let result = executor.query(request).await.unwrap();
+
+        assert!(result.metadata.backend.is_empty());
+        assert_eq!(result.metadata.started_at, SystemTime::UNIX_EPOCH);
+        assert!(result.metadata.parameterized_query.is_none());
+        assert!(result.metadata.params.is_empty());
+        assert!(result.metadata.trace_chain.is_empty());
+    }
+
+    #[tokio::test]
+    async fn sql_executor_never_eagerly_expands_private_values_even_when_diagnostics_requested() {
+        let executor = SqlDataServiceExecutor::new(
+            TestDialect,
+            EmptyTransport,
+            CountingSchemaProvider {
+                lookups: Arc::new(AtomicUsize::new(0)),
+            },
+        );
+        let mut request = query_request(true);
+        request.query = request
+            .query
+            .filter(Expr::eq("name", "PRIVATE-BINDING-CANARY"));
+        let result = executor.query(request).await.unwrap();
+        assert!(result.metadata.debug_query.is_none());
+        assert!(
+            !result
+                .metadata
+                .parameterized_query
+                .as_ref()
+                .unwrap()
+                .contains("PRIVATE-BINDING-CANARY")
+        );
+        assert_eq!(
+            result.metadata.params,
+            vec![Value::from("PRIVATE-BINDING-CANARY")]
+        );
+        let inserted = executor
+            .mutate(
+                teaql_data_service::MutationCommand::Insert(
+                    teaql_core::InsertCommand::new("Order").value("name", "PRIVATE-BINDING-CANARY"),
+                )
+                .request("audited provider conformance test")
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(inserted.metadata.debug_query.is_none());
+        assert_eq!(
+            inserted.metadata.params,
+            vec![Value::from("PRIVATE-BINDING-CANARY")]
+        );
+    }
+
+    #[tokio::test]
+    async fn ordinary_sql_query_future_keeps_partition_probe_state_out_of_frame() {
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let repeated = Arc::new(AtomicUsize::new(0));
+        let singles = Arc::new(AtomicUsize::new(0));
+        let executor = SqlDataServiceExecutor::new(
+            ProbeDialect,
+            RepeatedProbeTransport {
+                calls: repeated.clone(),
+                single_calls: singles.clone(),
+            },
+            CountingSchemaProvider {
+                lookups: lookups.clone(),
+            },
+        );
+        let mut request = query_request(false);
+        request.capture_execution_metadata = false;
+        request.query = request
+            .query
+            .limit(1)
+            .comment("what: ordinary SQL future size");
+        let future = executor.query(request);
+        let bytes = std::mem::size_of_val(&future);
+        println!("ORDINARY_SQL_QUERY_FRAME_BYTES={bytes}");
+        assert!(
+            // Exact Decimal result normalization retains one descriptor
+            // reference; the partition-probe buffers must still stay out.
+            bytes <= 4624,
+            "ordinary SQL future retains partition-probe state: {bytes}"
+        );
+        assert_eq!(
+            lookups.load(Ordering::Relaxed),
+            0,
+            "unpolled query must not execute"
+        );
+        assert_eq!(singles.load(Ordering::Relaxed), 0);
+        future.await.unwrap();
+        assert_eq!(lookups.load(Ordering::Relaxed), 1);
+        assert_eq!(singles.load(Ordering::Relaxed), 1);
+        assert_eq!(repeated.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn partition_probe_fallback_keeps_identical_single_and_explicit_policy_queries() {
+        for (values, threshold) in [
+            (vec![Value::U64(7), Value::U64(7)], None),
+            (vec![Value::U64(7)], None),
+            (vec![Value::U64(7), Value::U64(9)], Some(32)),
+        ] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let singles = Arc::new(AtomicUsize::new(0));
+            let executor = SqlDataServiceExecutor::new(
+                ProbeDialect,
+                RepeatedProbeTransport {
+                    calls: calls.clone(),
+                    single_calls: singles.clone(),
+                },
+                CountingSchemaProvider {
+                    lookups: Arc::new(AtomicUsize::new(0)),
+                },
+            );
+            let mut request = query_request(false);
+            request.capture_execution_metadata = false;
+            request.query = request
+                .query
+                .filter(Expr::in_list("id", values))
+                .order_desc("id")
+                .limit(1)
+                .partition_by("id");
+            request.query.top_n_probe_parent_threshold = threshold;
+            assert!(executor.query(request).await.unwrap().rows.is_empty());
+            assert_eq!(calls.load(Ordering::Relaxed), 0);
+            assert_eq!(singles.load(Ordering::Relaxed), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn topn_004_011_sqlite_reuses_one_repeated_probe_boundary() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let single_calls = Arc::new(AtomicUsize::new(0));
+        let executor = SqlDataServiceExecutor::new(
+            ProbeDialect,
+            RepeatedProbeTransport {
+                calls: calls.clone(),
+                single_calls: single_calls.clone(),
+            },
+            CountingSchemaProvider {
+                lookups: Arc::new(AtomicUsize::new(0)),
+            },
+        );
+        let mut request = query_request(false);
+        request.capture_execution_metadata = false;
+        request.query = request
+            .query
+            .filter(Expr::in_list("id", [Value::U64(7), Value::U64(9)]))
+            .order_desc("id")
+            .limit(1)
+            .partition_by("id");
+
+        let result = executor.query(request).await.unwrap();
+
+        assert!(result.rows.is_empty());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(single_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(result.metadata.started_at, SystemTime::UNIX_EPOCH);
+    }
+
+    #[tokio::test]
+    async fn keeps_partition_query_observable_when_metadata_is_enabled() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let single_calls = Arc::new(AtomicUsize::new(0));
+        let executor = SqlDataServiceExecutor::new(
+            ProbeDialect,
+            RepeatedProbeTransport {
+                calls: calls.clone(),
+                single_calls: single_calls.clone(),
+            },
+            CountingSchemaProvider {
+                lookups: Arc::new(AtomicUsize::new(0)),
+            },
+        );
+        let mut request = query_request(false);
+        request.query = request
+            .query
+            .filter(Expr::in_list("id", [Value::U64(7), Value::U64(9)]))
+            .order_desc("id")
+            .limit(1)
+            .partition_by("id");
+
+        executor.query(request).await.unwrap();
+
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert_eq!(single_calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn topn_001_explicit_zero_threshold_forces_window_for_probe_provider() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let single_calls = Arc::new(AtomicUsize::new(0));
+        let executor = SqlDataServiceExecutor::new(
+            ProbeDialect,
+            RepeatedProbeTransport {
+                calls: calls.clone(),
+                single_calls: single_calls.clone(),
+            },
+            CountingSchemaProvider {
+                lookups: Arc::new(AtomicUsize::new(0)),
+            },
+        );
+        let mut request = query_request(false);
+        request.capture_execution_metadata = false;
+        request.query = request
+            .query
+            .filter(Expr::in_list("id", [Value::U64(7), Value::U64(9)]))
+            .order_desc("id")
+            .limit(1)
+            .partition_by("id")
+            .top_n_probe_parent_threshold(0);
+
+        executor.query(request).await.unwrap();
+
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert_eq!(single_calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn topn_007_probe_rewrites_only_partition_membership_filter() {
+        let policy = Expr::eq("tenant_id", 7_u64);
+        let visibility = Expr::gt("version", 0_i64);
+        let business = Expr::eq("status", "ACTIVE");
+        let query = SelectQuery::new("Order")
+            .filter(Expr::and([
+                Expr::in_list("owner_id", [Value::U64(11), Value::U64(12)]),
+                policy.clone(),
+                visibility.clone(),
+                business.clone(),
+            ]))
+            .order_desc("id")
+            .limit(3)
+            .partition_by("owner_id");
+
+        let probe = scalar_partition_probe_query(&query, Value::U64(11)).unwrap();
+        let expected = Expr::and([Expr::eq("owner_id", 11_u64), policy, visibility, business]);
+
+        assert_eq!(probe.filter, Some(expected));
+        assert!(probe.partition_by.is_none());
+        assert_eq!(probe.order_by, query.order_by);
+        assert_eq!(probe.slice, query.slice);
+    }
+
+    #[tokio::test]
+    async fn cached_select_plan_rebinds_values_and_separates_in_list_lengths() {
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let executor = SqlDataServiceExecutor::new(
+            TestDialect,
+            EmptyTransport,
+            CountingSchemaProvider { lookups },
+        );
+        let request = |filter| QueryRequest {
+            query: SelectQuery::new("Order").filter(filter),
+            trace_chain: Vec::new(),
+            intent: teaql_core::QueryIntent::new(
+                "verify bounded provider query",
+                "verify provider query behavior",
+            )
+            .unwrap(),
+            capture_debug_query: false,
+            capture_execution_metadata: true,
+        };
+
+        let first = executor
+            .query(request(Expr::eq("id", 7_u64)))
+            .await
+            .unwrap();
+        let second = executor
+            .query(request(Expr::eq("id", 9_u64)))
+            .await
+            .unwrap();
+        assert_eq!(
+            first.metadata.parameterized_query,
+            second.metadata.parameterized_query
+        );
+        assert_eq!(first.metadata.params, vec![Value::U64(7)]);
+        assert_eq!(second.metadata.params, vec![Value::U64(9)]);
+
+        let short = executor
+            .query(request(Expr::in_list("id", [Value::U64(1), Value::U64(2)])))
+            .await
+            .unwrap();
+        let long = executor
+            .query(request(Expr::in_list(
+                "id",
+                [Value::U64(1), Value::U64(2), Value::U64(3)],
+            )))
+            .await
+            .unwrap();
+        assert_ne!(
+            short.metadata.parameterized_query,
+            long.metadata.parameterized_query
+        );
+        assert_eq!(short.metadata.params.len(), 2);
+        assert_eq!(long.metadata.params.len(), 3);
+    }
+
+    #[test]
+    fn cached_like_plan_rebinds_originals_across_all_expression_positions() {
+        let entity = test_entity().audit_mask_fields(vec!["name".into()]);
+        let cache = RwLock::new(Vec::new());
+        for prefix in ["FIRST-SECRET", "SECOND-SECRET"] {
+            let query = SelectQuery::new("Order")
+                .project_expr("public", Expr::value(format!("PLAIN-{prefix}")))
+                .filter(Expr::and([
+                    Expr::contain("name", format!("{prefix}-FILTER")),
+                    Expr::in_list("id", [Value::U64(1), Value::U64(2)]),
+                    Expr::in_subquery(
+                        "id",
+                        entity.clone(),
+                        SelectQuery::new("Order")
+                            .filter(Expr::begin_with("name", format!("{prefix}-SUBQUERY"))),
+                        "id",
+                    ),
+                ]))
+                .having(Expr::not_end_with("name", format!("{prefix}-HAVING")))
+                .order_by(teaql_core::OrderBy::asc_expr(Expr::end_with(
+                    "name",
+                    format!("{prefix}-ORDER"),
+                )));
+            let actual = compile_select_with_cache(&TestDialect, &cache, &entity, &query).unwrap();
+            assert_eq!(actual, TestDialect.compile_select(&entity, &query).unwrap());
+            let mut secrets = Vec::new();
+            actual
+                .log_context
+                .intent_redactions
+                .extend_secrets(false, &mut secrets);
+            for suffix in ["FILTER", "SUBQUERY", "HAVING", "ORDER"] {
+                assert!(secrets.contains(&format!("{prefix}-{suffix}")));
+            }
+            assert!(secrets.iter().all(|secret| secret.starts_with(prefix)));
+            let plans = cache.read().unwrap();
+            assert_eq!(plans.len(), 1, "same shape must reuse its plan");
+            assert!(plans[0].3.intent_redactions.is_empty());
+            assert!(!format!("{:?}", plans[0].1).contains("SECRET"));
+        }
+    }
+
+    #[test]
+    fn cached_partition_having_rebinds_numeric_and_private_like_operands() {
+        struct CountingDialect(Arc<AtomicUsize>);
+        impl SqlDialect for CountingDialect {
+            fn kind(&self) -> crate::DatabaseKind {
+                TestDialect.kind()
+            }
+            fn quote_ident(&self, ident: &str) -> String {
+                TestDialect.quote_ident(ident)
+            }
+            fn placeholder(&self, index: usize) -> String {
+                TestDialect.placeholder(index)
+            }
+            fn compile_select(
+                &self,
+                entity: &EntityDescriptor,
+                query: &SelectQuery,
+            ) -> Result<CompiledQuery, SqlCompileError> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                TestDialect.compile_select(entity, query)
+            }
+        }
+
+        let entity = test_entity().audit_mask_fields(vec!["name".into()]);
+        let compilations = Arc::new(AtomicUsize::new(0));
+        let dialect = CountingDialect(compilations.clone());
+        let cache = RwLock::new(Vec::new());
+        for (number, original) in [(1_i64, "FIRST-SECRET"), (11, "SECOND-SECRET")] {
+            let query = SelectQuery::new("Order")
+                .project_expr("marker", Expr::value(number))
+                .project_expr("sortMarker", Expr::value(number + 3))
+                .filter(Expr::gt("id", number + 1))
+                .search_with_text(format!("SEARCH-{number}"))
+                .group_by("id")
+                .group_by("name")
+                .count("n")
+                .having(Expr::and([
+                    Expr::binary(
+                        Expr::count_all(),
+                        teaql_core::BinaryOp::Gt,
+                        Expr::value(number + 2),
+                    ),
+                    Expr::contain("name", original),
+                ]))
+                .order_by(teaql_core::OrderBy::asc_expr(Expr::value(number + 3)))
+                .page(0, 10)
+                .partition_by("id");
+            let fresh = TestDialect.compile_select(&entity, &query).unwrap();
+            assert!(fresh.sql.contains("ROW_NUMBER() OVER (PARTITION BY \"id\""));
+            assert!(fresh.sql.contains(" GROUP BY "));
+            assert!(fresh.sql.contains(" HAVING "));
+            assert_eq!(
+                fresh.params,
+                vec![
+                    Value::I64(number),
+                    Value::I64(number + 3),
+                    Value::I64(number + 3),
+                    Value::I64(number + 1),
+                    Value::from(format!("%SEARCH-{number}%")),
+                    Value::I64(number + 2),
+                    Value::from(format!("%{original}%")),
+                ],
+                "projection, window order, WHERE, search, then HAVING bindings"
+            );
+            let cached = compile_select_with_cache(&dialect, &cache, &entity, &query).unwrap();
+            assert_eq!(
+                cached, fresh,
+                "cold/warm plans must match fresh compilation"
+            );
+            assert_eq!(compilations.load(Ordering::Relaxed), 1, "warm cache hit");
+            let mut secrets = Vec::new();
+            cached
+                .log_context
+                .intent_redactions
+                .extend_secrets(false, &mut secrets);
+            assert_eq!(secrets, [original]);
+            let plans = cache.read().unwrap();
+            assert_eq!(plans.len(), 1);
+            assert!(plans[0].3.intent_redactions.is_empty());
+            assert!(!format!("{:?}", plans[0].1).contains("SECRET"));
+        }
+    }
+
+    #[tokio::test]
+    async fn cached_select_plan_rebinds_large_in_as_one_array_parameter() {
+        let executor = SqlDataServiceExecutor::new(
+            ArrayTestDialect,
+            EmptyTransport,
+            CountingSchemaProvider {
+                lookups: Arc::new(AtomicUsize::new(0)),
+            },
+        );
+        let request = |values: Vec<Value>| QueryRequest {
+            query: SelectQuery::new("Order").filter(Expr::in_list("id", values)),
+            trace_chain: Vec::new(),
+            intent: teaql_core::QueryIntent::new(
+                "verify bounded provider query",
+                "verify provider query behavior",
+            )
+            .unwrap(),
+            capture_debug_query: false,
+            capture_execution_metadata: true,
+        };
+        let first_values = (1_u64..=21).map(Value::from).collect::<Vec<_>>();
+        let second_values = (101_u64..=121).map(Value::from).collect::<Vec<_>>();
+
+        let first = executor.query(request(first_values.clone())).await.unwrap();
+        let second = executor
+            .query(request(second_values.clone()))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            first.metadata.parameterized_query,
+            second.metadata.parameterized_query
+        );
+        assert_eq!(first.metadata.params, vec![Value::List(first_values)]);
+        assert_eq!(second.metadata.params, vec![Value::List(second_values)]);
+    }
+
+    #[tokio::test]
+    async fn cached_select_plan_preserves_parameter_order_for_supported_query_shapes() {
+        let executor = SqlDataServiceExecutor::new(
+            TestDialect,
+            EmptyTransport,
+            CountingSchemaProvider {
+                lookups: Arc::new(AtomicUsize::new(0)),
+            },
+        );
+
+        async fn assert_rebound(
+            executor: &SqlDataServiceExecutor<TestDialect, EmptyTransport, CountingSchemaProvider>,
+            warm: SelectQuery,
+            current: SelectQuery,
+        ) {
+            let request = |query| QueryRequest {
+                query,
+                trace_chain: Vec::new(),
+                intent: teaql_core::QueryIntent::new(
+                    "verify bounded provider query",
+                    "verify provider query behavior",
+                )
+                .unwrap(),
+                capture_debug_query: false,
+                capture_execution_metadata: true,
+            };
+            executor.query(request(warm)).await.unwrap();
+            let actual = executor.query(request(current.clone())).await.unwrap();
+            let expected = TestDialect
+                .compile_select(&test_entity(), &current)
+                .unwrap();
+            assert_eq!(actual.metadata.parameterized_query, Some(expected.sql));
+            assert_eq!(actual.metadata.params, expected.params);
+        }
+
+        assert_rebound(
+            &executor,
+            SelectQuery::new("Order").search_with_text("first"),
+            SelectQuery::new("Order").search_with_text("second"),
+        )
+        .await;
+        assert_rebound(
+            &executor,
+            SelectQuery::new("Order")
+                .project_expr("marker", Expr::value(1_i64))
+                .filter(Expr::eq("id", 2_u64))
+                .having(Expr::gt("id", 3_u64))
+                .order_by(teaql_core::OrderBy::asc_expr(Expr::value(4_i64))),
+            SelectQuery::new("Order")
+                .project_expr("marker", Expr::value(11_i64))
+                .filter(Expr::eq("id", 12_u64))
+                .having(Expr::gt("id", 13_u64))
+                .order_by(teaql_core::OrderBy::asc_expr(Expr::value(14_i64))),
+        )
+        .await;
+        assert_rebound(
+            &executor,
+            SelectQuery::new("Order")
+                .filter(Expr::eq("id", 1_u64))
+                .order_by(teaql_core::OrderBy::asc_expr(Expr::value(2_i64)))
+                .page(0, 10)
+                .partition_by("name"),
+            SelectQuery::new("Order")
+                .filter(Expr::eq("id", 3_u64))
+                .order_by(teaql_core::OrderBy::asc_expr(Expr::value(4_i64)))
+                .page(0, 10)
+                .partition_by("name"),
+        )
+        .await;
+        assert_rebound(
+            &executor,
+            SelectQuery::new("Order").filter(Expr::in_subquery(
+                "id",
+                test_entity(),
+                SelectQuery::new("Order").filter(Expr::gt("id", 20_u64)),
+                "id",
+            )),
+            SelectQuery::new("Order").filter(Expr::in_subquery(
+                "id",
+                test_entity(),
+                SelectQuery::new("Order").filter(Expr::gt("id", 30_u64)),
+                "id",
+            )),
+        )
+        .await;
+    }
+
+    #[test]
+    fn having_alias_recompilation_preserves_current_expanded_operands() {
+        let cache = RwLock::new(Vec::new());
+        for (marker, threshold) in [(7_i64, 2_i64), (13, 5)] {
+            let query = SelectQuery::new("Order")
+                .group_by("name")
+                .project_expr("marker", Expr::sum_expr(Expr::value(marker)))
+                .having(Expr::gt("marker", threshold));
+            let actual =
+                compile_select_with_cache(&TestDialect, &cache, &test_entity(), &query).unwrap();
+            let fresh = TestDialect.compile_select(&test_entity(), &query).unwrap();
+            assert_eq!(actual, fresh);
+            assert_eq!(
+                actual.params,
+                [
+                    Value::I64(marker),
+                    Value::I64(marker),
+                    Value::I64(threshold)
+                ]
+            );
+        }
+        // No original-AST parameter layout is admitted for expanded aliases.
+        assert!(cache.read().unwrap().is_empty());
     }
 }

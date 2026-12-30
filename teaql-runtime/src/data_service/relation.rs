@@ -570,7 +570,21 @@ where
             ));
         }
         query.projection.clear();
-        query.expr_projection.clear();
+        // group_by_expr stores its key in group_by and its source in expr_projection.
+        // Keep those sources while dropping unrelated entity projections.
+        query
+            .expr_projection
+            .retain(|item| query.group_by.contains(&item.alias));
+        if query
+            .expr_projection
+            .iter()
+            .any(|item| item.alias == plan.foreign_key)
+        {
+            return Err(DataServiceError::Runtime(RuntimeError::Graph(format!(
+                "grouping alias conflicts with relation key: {}",
+                plan.foreign_key
+            ))));
+        }
         query.order_by.clear();
         query.slice = None;
         query.relations.clear();

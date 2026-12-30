@@ -5,7 +5,7 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 verification_dir="${TEAQL_EXAMPLES_EVIDENCE_DIR:-$(mktemp -d -t teaql-rust-examples-evidence.XXXXXXXX)}/runtime"
 mkdir -p "$verification_dir"
 echo "Retained compact example logs and databases: $verification_dir"
-expected=(boolean-boundaries business-id-runtime committed-events conformance context-bound-order-document context-derived equipment-purchase-graph expression-profiles facet-trace fix-e-alignment http-resilience inheritance-save maintenance-work-items natural-messages object-storage order-line-editor order-management request-admission school-management secret-provider shared-load-state supplier-onboarding-i18n tests trace-chain)
+expected=(boolean-boundaries business-id-runtime committed-events conformance context-bound-order-document context-derived equipment-purchase-graph expression-profiles facet-trace fix-e-alignment http-resilience inheritance-save maintenance-work-items natural-messages object-storage order-line-editor order-management request-admission retail-stats-from school-management secret-provider shared-load-state supplier-onboarding-i18n tests trace-chain)
 mapfile -t actual < <(find "$repo/examples" -mindepth 1 -maxdepth 1 -type d ! -name src -printf '%f\n' | sort)
 if [[ "${actual[*]}" != "${expected[*]}" ]]; then
   echo "example inventory changed; update scripts/verify-examples.sh: ${actual[*]}" >&2
@@ -112,6 +112,7 @@ cargo test --offline --locked -p teaql-tfp-endpoint --lib --examples
 python3 -B "teaql-tfp-endpoint/examples/order-federation/verify-federation.py" --runtime rust --output "${verification_dir%/runtime}/order-federation"
 bash examples/trace-chain/verify.sh
 bash examples/facet-trace/verify.sh
+bash examples/retail-stats-from/verify.sh
 TEAQL_LOAD_STATE_EVIDENCE_DIR="${verification_dir%/runtime}/shared-load-state" bash examples/shared-load-state/verify.sh --workspace
 TEAQL_MAINSTREAM_EVIDENCE_DIR="${verification_dir%/runtime}/mainstream-reference" \
   node examples/shared-load-state/verify-mainstream-reference.cjs --workspace
